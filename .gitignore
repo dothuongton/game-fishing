@@ -1,0 +1,32 @@
+# Unity-generated state
+/Library/
+/Temp/
+/Obj/
+/Logs/
+/UserSettings/
+/MemoryCaptures/
+/Recordings/
+/Build/
+/Builds/
+*.csproj
+*.sln
+*.unityproj
+*.userprefs
+*.pidb
+*.suo
+*.apk
+*.aab
+*.xcarchive
+
+# Local editor and OS state
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
