@@ -14,10 +14,13 @@ internal static class FishingCoreSmoke
             MapGates,
             CastAndCatch,
             LostRounds,
+            TimedCastAndTechniques,
+            DailyCheckIn,
             RestoreActiveRound,
             RestoreCompletedRounds,
             EnergyClockResume,
             RodPurchaseAndEquip,
+            CollectibleRodsAndLegacyLoad,
             CharacterUpgrade,
             InventorySales,
             AtomicSaveReplacementAndRecovery
@@ -38,6 +41,53 @@ internal static class FishingCoreSmoke
         }
 
         return 0;
+    }
+
+    private static void TimedCastAndTechniques()
+    {
+        var player = new PlayerState();
+        int edge = FishingRules.CastDistance(player, 0, false, 0);
+        int center = FishingRules.CastDistance(player, 0, false, .5);
+        Require(center > edge, "timing centered gives more distance");
+        Equal(edge, FishingRules.CastDistance(player, 0, false, 1), "timing is symmetric");
+        FishingRound round = FishingRules.Start(player, 0, false, new Random(3), center);
+        Equal((double)center, round.Distance, "cast distance reaches round");
+        round.Tick(2.5, false);
+        round.Strike();
+        round.Tick(1.75, false);
+        Require(round.RequiredDirection != 0, "direction prompt appears");
+        int direction = round.RequiredDirection;
+        double before = round.Tension;
+        Require(!round.CounterPull(-direction) && round.Tension > before, "wrong input tensions line");
+        Require(!round.CounterPull(direction), "one attempt per prompt");
+        Require(round.UseTechnique(0) && !round.UseTechnique(0), "damage skill once per round");
+        Require(round.UseTechnique(1) && round.UseTechnique(2), "other skills available separately");
+        FishingRoundCheckpoint saved = round.CreateCheckpoint();
+        FishingRound restored = FishingRound.Restore(player, saved);
+        Require(restored != null && !restored.CanUseTechnique(0), "checkpoint retains skill use");
+        round = restored;
+
+        for (int tick = 0; tick < 700 && !round.IsFinished; tick++)
+        {
+            if (round.RequiredDirection != 0) round.CounterPull(round.RequiredDirection);
+            round.Tick(Step, round.Tension < 75);
+        }
+
+        Equal(3, round.TurnsCompleted, "all three counter-pulls completed");
+        Equal(RoundPhase.Won, round.Phase, "fish lands at zero strength");
+        Equal(0d, round.Health, "strength depleted");
+        Equal(0d, round.Distance, "fish moved to shore");
+    }
+
+    private static void DailyCheckIn()
+    {
+        var player = new PlayerState();
+        var priorDay = new DateTime(2026, 11, 26, 16, 59, 59, DateTimeKind.Utc);
+        Require(FishingRules.ClaimCheckIn(player, priorDay), "first claim");
+        Require(!FishingRules.ClaimCheckIn(player, priorDay), "same day rejected");
+        Require(FishingRules.ClaimCheckIn(player, priorDay.AddSeconds(1)), "midnight in Vietnam resets");
+        Require(!FishingRules.ClaimCheckIn(player, priorDay), "clock rollback cannot repeat claim");
+        Equal(500L, player.Coins, "two rewards");
     }
 
     private static void MapGates()
@@ -330,6 +380,33 @@ internal static class FishingCoreSmoke
         Equal(1, player.RodIndex, "purchased rod equipped");
         Equal(0L, player.Coins, "equipping owned rods is free");
         Require(FishingRules.CanCast(player, 0, true), "upgraded rod can reach the far spot");
+    }
+
+    private static void CollectibleRodsAndLegacyLoad()
+    {
+        var player = new PlayerState
+        {
+            OwnedRods = new[] { true, true, false, false, false, false },
+            RodIndex = 1,
+            Xp = FishingRules.ThresholdForLevel(15) - 1,
+            Coins = 700000
+        };
+        player.Normalize();
+        Equal(FishingRules.Rods.Length, player.OwnedRods.Length, "legacy rod slots expanded");
+        Equal(1, player.RodIndex, "legacy equipped rod");
+        Equal(true, player.OwnedRods[1], "legacy owned rod");
+        Equal(false, player.OwnedRods[6], "collectible stays locked");
+        Equal(false, FishingRules.BuyOrEquipRod(player, 6), "collectible cannot skip level gate");
+        player.Xp++;
+        Equal(true, FishingRules.BuyRod(player, 6), "collectible purchase at exact price");
+        Equal(1, player.RodIndex, "buying keeps the equipped rod");
+        Equal(false, FishingRules.BuyRod(player, 6), "owned rod cannot be purchased twice");
+        Equal(0L, player.Coins, "collectible price charged once");
+        Equal(FishingRules.Rods[3].Damage, FishingRules.Rods[6].Damage, "stat parity with regular rod");
+        Equal(true, FishingRules.Rods[6].IsCollectible, "collectible category");
+        Equal(true, FishingRules.BuyOrEquipRod(player, 1), "switch to original rod");
+        Equal(true, FishingRules.BuyOrEquipRod(player, 6), "equip owned collectible without payment");
+        Equal(false, FishingRules.BuyOrEquipRod(player, 7), "later collectible unavailable");
     }
 
     private static void CharacterUpgrade()

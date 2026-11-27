@@ -1,8 +1,8 @@
 # Đặc tả phát triển Unity cho Câu Cá Vạn Cân
 
-**Phiên bản 0.4 · 24/11/2026 · Đặc tả triển khai và nghiệm thu**
+**Phiên bản 0.5 · 25/11/2026 · Đặc tả triển khai và nghiệm thu**
 
-Game câu cá 2D màn hình ngang cho Android và iOS. Người chơi chọn điểm câu, bắt cá, bán lấy xu và nâng cấp trang bị. **Bản đầu chơi đơn offline ngay từ lần mở đầu tiên. Mô phỏng, giao dịch và tiến trình chạy trên thiết bị.** Bản phát hành có sáu điểm câu, mở tự động ở cấp hồ sơ 1, 5, 10, 15, 20 và 25. Bản nội bộ dùng M01–M02 để kiểm chứng luồng. Quảng cáo và gói xu tiền thật để sau bản đầu.
+Game câu cá 3D màn hình ngang cho Android và iOS. Người chơi chọn điểm câu, bắt cá, bán lấy xu và nâng cấp trang bị. **Bản đầu chơi đơn offline ngay từ lần mở đầu tiên. Mô phỏng, giao dịch và tiến trình chạy trên thiết bị.** Bản phát hành có sáu điểm câu, mở tự động ở cấp hồ sơ 1, 5, 10, 15, 20 và 25. Bản nội bộ dùng M01–M02 để kiểm chứng luồng. Quảng cáo và gói xu tiền thật để sau bản đầu.
 
 Đội UI, gameplay và QA dùng các quy tắc dưới đây. Tên điểm câu và các mốc 5–25 lấy từ ảnh. Mốc 1 cho Ao Yên Bình suy ra từ trạng thái khả dụng ở cấp 1. Số cân bằng và cách kéo cá là thiết kế ban đầu để mô phỏng và playtest.
 
@@ -89,7 +89,7 @@ flowchart LR
 
 ### UI-01 · Sảnh
 
-- Cảnh đường phố 2D có chuyển động lặp theo lớp. Nhân vật đã trang bị cập nhật sau xác nhận. Dải thông tin gồm cấp, XP trong cấp, thể lực, xu và cài đặt. Tổng kg nằm ở thống kê hồ sơ. Nút Đi câu cá luôn mở UI-02.
+- Cảnh đường phố 3D thời gian thực có chiều sâu từ phố, mặt đường, xe chở đồ câu và ánh sáng đèn lồng. Nhân vật đã trang bị cập nhật sau xác nhận. Dải thông tin gồm cấp, XP trong cấp, thể lực, xu và cài đặt. Tổng kg nằm ở thống kê hồ sơ. Nút Đi câu cá luôn mở UI-02.
 - Các lối vào Nhân vật, Cần câu, Kho cá, Ví xu và Cài đặt có chữ và biểu tượng. Điểm mới mở có chấm kèm nhãn trong lối chọn điểm. Chạm thể lực hiện nguyên tắc trừ và hồi. Chạm thanh XP hiện mốc cấp tiếp theo.
 
 ### UI-02 · Chọn điểm và UI-03 · Chi tiết điểm
@@ -140,6 +140,16 @@ Bố cục lấy đường phố đêm xanh mực và đèn màu mật ong cho s
 
 - Safe area áp dụng cho chữ/nút ở hai hướng ngang. Kiểm tra 4:3, 16:9, 19.5:9, 20:9 và màn có vùng khoét. Vùng chạm mục tiêu 48 dp Android hoặc 44 pt iOS. Tương phản chữ thường mục tiêu 4,5:1. Font TextMeshPro có đủ dấu tiếng Việt, hiển thị số như `12.500 kg`, `1.500.000 xu`. Số rút gọn chỉ dùng ở nơi thiếu chỗ, chi tiết luôn hiện số đầy đủ.
 - Dùng CTA cố định theo điểm hoặc đặt ngoài vùng cuộn ở màn chi tiết. Focus đi theo thứ tự đọc. Popup chặn chạm xuyên. Hủy modal và nút Back cùng hành vi. Giảm chuyển động tắt rung màn và hạ parallax nhưng giữ chỉ báo gameplay.
+
+### Chuyển hướng mỹ thuật 3D
+
+| Màn | Quan sát từ ảnh mẫu và APK 2D | Tiêu chí cho bản 3D |
+|---|---|---|
+| Sảnh | Ảnh mẫu dùng cảnh đường và xe làm điểm nhìn. APK 2D thu cảnh về một khung riêng và nhân vật là hình khối tạm. | Phố đèn lồng tràn màn, có tiền cảnh và hậu cảnh. Xe, ngư dân, đạo cụ và ánh sáng dùng mesh/vật liệu 3D nguyên bản. Hồ sơ và điều hướng nằm trên HUD, chừa khoảng nhìn xe. |
+| Chọn điểm | Ảnh mẫu phân biệt từng điểm bằng phong cảnh, ảnh và cấp khóa. | Thumbnail lấy từ chính cảnh 3D. Dùng tên, môi trường và mốc cấp để phân biệt, kể cả khi tối ảnh điểm khóa. |
+| Câu và kết quả | APK 2D vẽ cần, dây và nhân vật bằng hình phẳng. | Camera phối cảnh nhìn từ bờ. Nhân vật có chuyển động tay, cần nối vào tay, dây nối đầu cần đến phao. Hiện mesh cá ở kết quả. HUD tránh che phao và bờ. |
+
+Ưu tiên hình khối cách điệu, vật liệu rõ và phối cảnh dễ đọc trên màn nhỏ. Cảnh 3D dùng chung hệ thống gameplay offline và catalog sáu điểm. Bản thử trên Unity 2022.3 dùng Built-in Render Pipeline, mesh và vật liệu tạo từ mã. Nghiệm thu bản phát hành gồm kiểm tra trực quan và đo frame time trên thiết bị mục tiêu.
 
 ## 5. Nội dung và thông số ban đầu
 
@@ -221,7 +231,7 @@ Hạn tổng của lượt là 60 giây mô phỏng hoạt động. Đồng hồ
 
 ### 7.1 Cấu trúc và phân phối nội dung
 
-- Dùng Unity 6 LTS, C#, URP 2D, uGUI, TextMesh Pro và Input System. Chốt bản vá và phiên bản package trong repo. `Bootstrap` nạp hồ sơ, catalog, điều hướng và âm thanh. `Lobby` chứa sảnh và màn quản lý. `Fishing` dùng chung mô phỏng và HUD, nạp cảnh, âm thanh và VFX theo cấu hình map.
+- Đích phát hành dùng Unity 6 LTS, C#, URP với Universal Renderer 3D, uGUI, TextMesh Pro và Input System. Chốt bản vá và phiên bản package trong repo. `Bootstrap` nạp hồ sơ, catalog, điều hướng và âm thanh. `Lobby` chứa sảnh và màn quản lý. `Fishing` dùng chung mô phỏng và HUD, nạp cảnh, âm thanh và VFX theo cấu hình map.
 - Tách luật mô phỏng, tiến trình và kinh tế vào C# thuần. Unity nhận input, hiển thị trạng thái theo tick và gọi lớp lưu trữ. Chạy kiểm thử luật chơi độc lập với scene.
 - Biên soạn bằng ScriptableObject, xuất catalog JSON có schema, phiên bản và ID ổn định. Đóng gói đủ asset cho **sáu điểm câu** trong bản cài, gồm hướng dẫn và tiếng Việt. Có thể dùng Addressables với nhóm cục bộ để chia và giải phóng asset theo khu.
 - Kiểm tra lúc build gồm đủ sáu map đúng mốc mở, pool và trọng số hợp lệ, có cá ở mỗi tầm, đủ đồ khởi đầu, giá/XP không âm, đủ hình/âm/prefab/khóa dịch và có đường bắt cá theo §5.2.
@@ -271,7 +281,7 @@ Bất biến gồm một phí thả trên mỗi lượt đã lưu, tối đa m�
 | Ghi giao dịch | P95 ≤500 ms từ xác nhận bán/mua/nâng tới kết quả đã lưu trên máy chuẩn cấu hình thấp. |
 | Kích thước tải | Mục tiêu gói đầu ≤100 MB với đủ sáu điểm offline. Xác nhận lại ngân sách trong lát cắt. |
 
-Dùng atlas theo khu, nén texture, giới hạn lớp trong suốt, tái sử dụng VFX và tách canvas tĩnh khỏi HUD. Đo bằng [Unity Profiler](https://docs.unity3d.com/Manual/Profiler.html) trên máy thật rồi xác minh bằng bản release. Chốt nhóm Android thấp/tầm trung và iPhone trước beta. Trong playtest, ghi thời gian tới lần bắt và lần nâng cần đầu, tỷ lệ thắng, lý do thua, số lần hết thể lực, thời gian mở từng điểm và các lỗi lưu/phục hồi.
+Gộp mesh tĩnh theo vật liệu, bật frustum culling, giới hạn khoảng đổ bóng, nén texture, tái sử dụng VFX và tách canvas tĩnh khỏi HUD. Đo bằng [Unity Profiler](https://docs.unity3d.com/Manual/Profiler.html) trên máy thật rồi xác minh bằng bản release. Chốt nhóm Android thấp/tầm trung và iPhone trước beta. Trong playtest, ghi thời gian tới lần bắt và lần nâng cần đầu, tỷ lệ thắng, lý do thua, số lần hết thể lực, thời gian mở từng điểm và các lỗi lưu/phục hồi.
 
 ## 10. Nghiệm thu và kế hoạch phát triển
 

@@ -14,9 +14,10 @@ namespace VanCan
         public long TotalKg;
         public long TotalEarned;
         public int[] Inventory = new int[24];
-        public bool[] OwnedRods = { true, false, false, false, false, false };
+        public bool[] OwnedRods;
         public bool[] SeenFish = new bool[24];
         public bool TutorialStarted;
+        public int LastCheckInDay;
         public long EnergyUpdatedUtcTicks;
         public long EnergyClockUtcTicks;
         public string LatestSessionId = "";
@@ -27,6 +28,12 @@ namespace VanCan
         [NonSerialized] internal bool EnergyClockPaused;
         [NonSerialized] internal long EnergyClockStartTimestamp;
         [NonSerialized] internal long EnergyClockStartUtcTicks;
+
+        public PlayerState()
+        {
+            OwnedRods = new bool[FishingRules.Rods.Length];
+            OwnedRods[0] = true;
+        }
 
         public void Normalize()
         {
@@ -89,10 +96,17 @@ namespace VanCan
         public readonly int Damage;
         public readonly int Pull;
         public readonly int Range;
+        public readonly bool IsCollectible;
         public double CriticalMultiplier => CriticalPercent / 100.0;
         internal readonly int CriticalPercent;
 
-        internal FishingRod(string name, long price, int level, int damage, int pull, int range, int criticalPercent)
+        internal FishingRod(string name, long price, FishingRod standard)
+            : this(name, price, standard.Level, standard.Damage, standard.Pull, standard.Range, standard.CriticalPercent, true)
+        {
+        }
+
+        internal FishingRod(string name, long price, int level, int damage, int pull, int range, int criticalPercent,
+            bool isCollectible = false)
         {
             Name = name;
             Price = price;
@@ -101,6 +115,7 @@ namespace VanCan
             Pull = pull;
             Range = range;
             CriticalPercent = criticalPercent;
+            IsCollectible = isCollectible;
         }
     }
 
@@ -143,14 +158,19 @@ namespace VanCan
             new FishingMap("M06", "Hồ Bình Minh", 25, 250, 15, 74, "Cá đổi cách kéo khi sức còn 70% và 35%.")
         };
 
+        private static readonly FishingRod UpperReachRod = new FishingRod("Cần Thượng Lưu", 550000, 15, 100, 100, 9, 165);
+        private static readonly FishingRod DawnRod = new FishingRod("Cần Bình Minh", 1600000, 25, 150, 150, 15, 175);
+
         public static readonly FishingRod[] Rods =
         {
             new FishingRod("Cần Tre", 0, 1, 25, 25, 3, 150),
             new FishingRod("Cần Sông", 80000, 5, 50, 50, 5, 155),
             new FishingRod("Cần Thủy Triều", 260000, 10, 75, 75, 7, 160),
-            new FishingRod("Cần Thượng Lưu", 550000, 15, 100, 100, 9, 165),
+            UpperReachRod,
             new FishingRod("Cần Lá Phong", 900000, 20, 125, 125, 12, 170),
-            new FishingRod("Cần Bình Minh", 1600000, 25, 150, 150, 15, 175)
+            DawnRod,
+            new FishingRod("Cần Vân Đá", 700000, UpperReachRod),
+            new FishingRod("Cần Cực Quang", 2000000, DawnRod)
         };
 
         public static readonly FishDef[] Fish =
@@ -274,7 +294,35 @@ namespace VanCan
             return player.Energy >= EnergyPerCast && (!far || Rods[player.RodIndex].Range >= Maps[mapIndex].FarRange);
         }
 
-        public static FishingRound Start(PlayerState player, int mapIndex, bool far, Random random)
+        public const int CheckInCoins = 250;
+
+        public static int CheckInDay(DateTime utc)
+        {
+            return (int)(utc.AddHours(7).Date.Ticks / TimeSpan.TicksPerDay);
+        }
+
+        public static bool ClaimCheckIn(PlayerState player, DateTime utc)
+        {
+            int day = CheckInDay(utc);
+            if (day <= player.LastCheckInDay || player.Coins > long.MaxValue - CheckInCoins)
+                return false;
+
+            player.Coins += CheckInCoins;
+            player.LastCheckInDay = day;
+            return true;
+        }
+
+        public static int CastDistance(PlayerState player, int mapIndex, bool far, double timing)
+        {
+            FishingMap map = Maps[mapIndex];
+            int maximum = Math.Min(85, map.StartingDistance + (far ? 12 : 0)
+                + Math.Min(18, Rods[player.RodIndex].Range));
+            if (double.IsNaN(timing)) timing = 0;
+            double accuracy = 1 - Math.Min(1, Math.Abs(timing - .5) * 2);
+            return 6 + (int)Math.Round((maximum - 6) * accuracy);
+        }
+
+        public static FishingRound Start(PlayerState player, int mapIndex, bool far, Random random, int castMeters = 0)
         {
             if (random == null || !CanCast(player, mapIndex, far))
                 return null;
@@ -282,7 +330,7 @@ namespace VanCan
             bool tutorial = mapIndex == 0 && !far && !player.TutorialStarted;
             int fishIndex = mapIndex * FishPerMap + (tutorial ? 0 : DrawFishOffset(far, random));
             double waitingTime = tutorial ? 2.5 : 2 + random.NextDouble() * 3;
-            var round = new FishingRound(player, mapIndex, fishIndex, far, waitingTime, tutorial, random);
+            var round = new FishingRound(player, mapIndex, fishIndex, far, waitingTime, tutorial, random, castMeters);
 
             if (player.Energy == MaxEnergy)
                 player.EnergyUpdatedUtcTicks = player.EnergyClockUtcTicks;
@@ -309,17 +357,30 @@ namespace VanCan
                 return false;
 
             player.Normalize();
-            FishingRod rod = Rods[rodIndex];
-            if (!player.OwnedRods[rodIndex])
-            {
-                if (LevelForXp(player.Xp) < rod.Level || player.Coins < rod.Price)
-                    return false;
-
-                player.Coins -= rod.Price;
-                player.OwnedRods[rodIndex] = true;
-            }
+            if (!player.OwnedRods[rodIndex] && !TryPurchaseRod(player, rodIndex))
+                return false;
 
             player.RodIndex = rodIndex;
+            return true;
+        }
+
+        public static bool BuyRod(PlayerState player, int rodIndex)
+        {
+            if (player == null || rodIndex < 0 || rodIndex >= Rods.Length)
+                return false;
+
+            player.Normalize();
+            return !player.OwnedRods[rodIndex] && TryPurchaseRod(player, rodIndex);
+        }
+
+        private static bool TryPurchaseRod(PlayerState player, int rodIndex)
+        {
+            FishingRod rod = Rods[rodIndex];
+            if (LevelForXp(player.Xp) < rod.Level || player.Coins < rod.Price)
+                return false;
+
+            player.Coins -= rod.Price;
+            player.OwnedRods[rodIndex] = true;
             return true;
         }
 
@@ -463,6 +524,11 @@ namespace VanCan
         public bool Critical;
         public string Reason;
         public int XpGained;
+        public bool TimedCast;
+        public int TurnsCompleted;
+        public int LastTurnWindow;
+        public int UsedSkills;
+        public int CalmTicks;
     }
 
     public sealed class FishingRound
@@ -495,6 +561,69 @@ namespace VanCan
         private int ticksAtMaximumTension;
         private bool skillQueued;
         private bool skillUsed;
+        private readonly bool timedCast;
+        private int turnsCompleted;
+        private int lastTurnWindow = -1;
+        private int usedSkills;
+        private int calmTicks;
+
+        public bool TimedCast => timedCast;
+        public int TurnsCompleted => turnsCompleted;
+        public int RequiredDirection => timedCast && Phase == RoundPhase.Fight && turnsCompleted < 3 &&
+            phaseTicks >= 35 && phaseTicks % 60 < 48 && lastTurnWindow != phaseTicks / 60
+            ? ((phaseTicks / 60 + FishIndex) % 2 == 0 ? -1 : 1) : 0;
+        public double PullStrength => pull;
+        public int FishStrength
+        {
+            get
+            {
+                int force = Phase == RoundPhase.Fight ? EffectiveForce() : Fish.Force;
+                return calmTicks > 0 ? Math.Max(1, force / 2) : force;
+            }
+        }
+
+        public bool CanUseTechnique(int skill)
+        {
+            return timedCast && IsActive && Phase == RoundPhase.Fight && skill >= 0 && skill < 3 &&
+                (usedSkills & (1 << skill)) == 0;
+        }
+
+        public bool UseTechnique(int skill)
+        {
+            if (!CanUseTechnique(skill)) return false;
+            usedSkills |= 1 << skill;
+            switch (skill)
+            {
+                case 0: ReduceHealth(Fish.Hp * Scale / 8); break;
+                case 1: calmTicks = 60; break;
+                case 2: tension = Math.Max(0, tension - 35 * Scale); break;
+            }
+            LandWeakenedFish();
+            return true;
+        }
+
+        public bool CounterPull(int direction)
+        {
+            int expected = RequiredDirection;
+            if (!IsActive || expected == 0) return false;
+            lastTurnWindow = phaseTicks / 60;
+            if (direction != expected)
+            {
+                tension = Math.Min(Limit, tension + 8 * Scale);
+                return false;
+            }
+
+            turnsCompleted++;
+            ReduceHealth(Fish.Hp * Scale / 12);
+            tension = Math.Max(0, tension - 10 * Scale);
+            LandWeakenedFish();
+            return true;
+        }
+
+        private void ReduceHealth(int damage)
+        {
+            health = Math.Max(timedCast && turnsCompleted < 3 ? Scale : 0, health - damage);
+        }
 
         public RoundPhase Phase { get; private set; }
         public FishDef Fish { get; }
@@ -530,7 +659,7 @@ namespace VanCan
             }
         }
 
-        internal FishingRound(PlayerState player, int mapIndex, int fishIndex, bool far, double waitingTime, bool tutorial, Random random)
+        internal FishingRound(PlayerState player, int mapIndex, int fishIndex, bool far, double waitingTime, bool tutorial, Random random, int castMeters)
         {
             this.player = player;
             FishingRod rod = FishingRules.Rods[player.RodIndex];
@@ -554,7 +683,8 @@ namespace VanCan
             Fish = FishingRules.Fish[fishIndex];
             Phase = RoundPhase.Waiting;
             tension = 20 * Scale;
-            distance = (map.StartingDistance + (far ? 12 : 0)) * Scale;
+            timedCast = castMeters > 0;
+            distance = (timedCast ? Math.Min(85, castMeters) : map.StartingDistance + (far ? 12 : 0)) * Scale;
             health = Fish.Hp * Scale;
         }
 
@@ -586,6 +716,11 @@ namespace VanCan
             ticksAtMaximumTension = saved.TicksAtMaximumTension;
             skillQueued = saved.SkillQueued;
             skillUsed = saved.SkillUsed;
+            timedCast = saved.TimedCast;
+            turnsCompleted = saved.TurnsCompleted;
+            lastTurnWindow = timedCast ? saved.LastTurnWindow : -1;
+            usedSkills = saved.UsedSkills;
+            calmTicks = saved.CalmTicks;
             Critical = saved.Critical;
             Reason = saved.Reason;
             XpGained = saved.XpGained;
@@ -624,6 +759,11 @@ namespace VanCan
                 TicksAtMaximumTension = ticksAtMaximumTension,
                 SkillQueued = skillQueued,
                 SkillUsed = skillUsed,
+                TimedCast = timedCast,
+                TurnsCompleted = turnsCompleted,
+                LastTurnWindow = lastTurnWindow,
+                UsedSkills = usedSkills,
+                CalmTicks = calmTicks,
                 Critical = Critical,
                 Reason = Reason,
                 XpGained = XpGained
@@ -666,6 +806,9 @@ namespace VanCan
                 saved.PhaseTicks < 0 || saved.PhaseTicks > saved.LifetimeTicks ||
                 !(saved.Remainder >= 0 && saved.Remainder < SecondsPerTick) ||
                 saved.Tension < 0 || saved.Tension > Limit || saved.Distance < 0 || saved.Distance > Limit ||
+                saved.TurnsCompleted < 0 || saved.TurnsCompleted > 3 ||
+                saved.LastTurnWindow < -1 || saved.LastTurnWindow > FightTicks / 60 ||
+                saved.UsedSkills < 0 || saved.UsedSkills > 7 || saved.CalmTicks < 0 || saved.CalmTicks > 60 ||
                 saved.Health < 0 || saved.Health > saved.FishHp * Scale ||
                 saved.TicksAtMaximumTension < 0 || saved.TicksAtMaximumTension > TicksPerSecond ||
                 saved.Reason == null || saved.XpGained < 0 || saved.XpGained > saved.AwardXp ||
@@ -775,15 +918,23 @@ namespace VanCan
                 skillUsed = true;
             }
 
+            int force = FishStrength;
+            if (calmTicks > 0) calmTicks--;
+
             if (hold)
             {
-                int force = EffectiveForce();
                 int distancePerSecond = Math.Max(2000, 9000 + 60 * pull - 600 * force);
                 int damagePercent = Critical ? rodCriticalPercent : 100;
                 int healthPerSecond = rodDamage * 2 * damagePercent;
 
                 distance = Math.Max(0, distance - distancePerSecond / TicksPerSecond);
-                health = Math.Max(0, health - healthPerSecond / TicksPerSecond);
+                int damage = healthPerSecond / TicksPerSecond;
+                if (timedCast)
+                {
+                    int leverage = Math.Max(65, Math.Min(135, 100 + pull / 3 - force * 3));
+                    damage = (int)((long)damage * leverage / 100);
+                }
+                ReduceHealth(damage);
                 tension = Math.Min(Limit, tension + (12 + force) * Scale / TicksPerSecond);
             }
             else
@@ -800,17 +951,28 @@ namespace VanCan
                 return;
             }
 
-            if (distance == 0 && health == 0)
+            LandWeakenedFish();
+        }
+
+        private void LandWeakenedFish()
+        {
+            if (health == 0 && (timedCast || distance == 0))
             {
-                if (FishingRules.TryAwardCatch(player, FishIndex, Fish, awardXp, out int gained))
-                {
-                    XpGained = gained;
-                    Finish(RoundPhase.Won, "");
-                }
-                else
-                {
-                    Finish(RoundPhase.Lost, "Kho cá đã đạt giới hạn.");
-                }
+                distance = 0;
+                AwardCatch();
+            }
+        }
+
+        private void AwardCatch()
+        {
+            if (FishingRules.TryAwardCatch(player, FishIndex, Fish, awardXp, out int gained))
+            {
+                XpGained = gained;
+                Finish(RoundPhase.Won, "");
+            }
+            else
+            {
+                Finish(RoundPhase.Lost, "Kho cá đã đạt giới hạn.");
             }
         }
 

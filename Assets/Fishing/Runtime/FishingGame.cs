@@ -5,9 +5,9 @@ using UnityEngine;
 
 namespace VanCan
 {
-    public sealed class FishingGame : MonoBehaviour
+    public sealed partial class FishingGame : MonoBehaviour
     {
-        private enum View { Lobby, Maps, Prepare, Fishing, Result, Character, Rods, Inventory, Wallet, Settings }
+        private enum View { Lobby, Maps, Prepare, Fishing, Result, Character, Rods, Inventory, FishDetail, Wallet, Settings }
 
         private const string SaveKey = "VanCan.LocalProfile.v1";
         private const string SettingsKey = "VanCan.LocalSettings.v1";
@@ -76,11 +76,14 @@ namespace VanCan
         private string notice;
         private float noticeUntil;
         private float nextEnergyUpdate;
-        private Texture2D[] art;
+        private WorldArt3D world;
         private Font font;
         private GUIStyle title, heading, body, small, number, label, center, cardTitle, buttonText;
         private AudioSource effectsSource, musicSource;
-        private AudioClip tap, bite, success, ambient;
+        private AudioClip tap, bite, success, ambient, lobbyMusic;
+        private Texture2D lobbyIconAtlas, lobbyShade;
+        private float lobbyGutter;
+        private GUIStyle lobbyTitle, lobbyMenuTitle, lobbyButtonTitle;
 
         private void Awake()
         {
@@ -91,7 +94,9 @@ namespace VanCan
             store = new OfflineProfileStore(Path.Combine(Application.persistentDataPath, "profile.json"));
             LoadPlayer();
             font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            art = new Texture2D[FishingRules.Maps.Length + 1];
+            world = new WorldArt3D(transform, Camera.main);
+            lobbyIconAtlas = Resources.Load<Texture2D>("LobbyHud");
+            lobbyShade = CreateLobbyShade();
             SetupAudio();
         }
 
@@ -224,8 +229,7 @@ namespace VanCan
         {
             PlayerPrefs.SetString(SettingsKey, JsonUtility.ToJson(options));
             PlayerPrefs.Save();
-            if (options.Music && !musicSource.isPlaying) musicSource.Play();
-            if (!options.Music) musicSource.Stop();
+            UpdateMusic();
         }
 
         private void OnApplicationPause(bool paused)
@@ -271,11 +275,9 @@ namespace VanCan
 
         private void OnDestroy()
         {
-            if (art != null)
-            {
-                foreach (Texture2D texture in art)
-                    if (texture != null) Destroy(texture);
-            }
+            lake?.Dispose();
+            world?.Release();
+            if (lobbyShade != null) Destroy(lobbyShade);
             foreach (AudioClip clip in new[] { tap, bite, success, ambient })
                 if (clip != null) Destroy(clip);
         }
@@ -305,8 +307,28 @@ namespace VanCan
             }
             ambient = AudioClip.Create("Bến Sông", samples.Length, 1, sampleRate, false);
             ambient.SetData(samples, 0);
-            musicSource.clip = ambient;
-            if (options.Music) musicSource.Play();
+            lobbyMusic = Resources.Load<AudioClip>("LobbyMusic");
+            UpdateMusic();
+        }
+
+        private void UpdateMusic()
+        {
+            AudioClip desired = view == View.Prepare || view == View.Fishing || view == View.Result
+                ? ambient : lobbyMusic ?? ambient;
+            if (musicSource.clip != desired)
+            {
+                musicSource.Stop();
+                musicSource.clip = desired;
+                musicSource.volume = desired == lobbyMusic ? .34f : .32f;
+            }
+            if (options.Music && focused && !inBackground)
+            {
+                if (!musicSource.isPlaying) musicSource.Play();
+            }
+            else if (musicSource.isPlaying)
+            {
+                musicSource.Stop();
+            }
         }
 
         private static AudioClip MakeTone(string name, float duration, float low, float high)
@@ -347,22 +369,34 @@ namespace VanCan
 
             if (Input.GetKeyDown(KeyCode.Escape)) Back();
 
+            UpdateLake();
             if (view != View.Fishing || round == null || round.IsFinished || resumeRequired) return;
             if (!Input.GetMouseButton(0)) holding = false;
             if (!Input.GetKey(KeyCode.Space)) keyboardHolding = false;
-            if (!InModal && Input.GetKeyDown(KeyCode.Space))
+            if (!InModal && !lakePanel && Input.GetKeyDown(KeyCode.Space))
             {
                 if (round.Phase == RoundPhase.Strike) Strike();
                 else if (round.Phase == RoundPhase.Fight) keyboardHolding = true;
             }
-            if (!InModal && Input.GetKeyDown(KeyCode.E)) UseSkill();
+            if (!InModal && !lakePanel)
+            {
+                if (Input.GetKeyDown(KeyCode.LeftArrow) || Input.GetKeyDown(KeyCode.A)) PullSide(-1);
+                else if (Input.GetKeyDown(KeyCode.RightArrow) || Input.GetKeyDown(KeyCode.D)) PullSide(1);
+                if (pendingSave != null || round.IsFinished) return;
+                if (Input.GetKeyDown(KeyCode.Alpha1)) UseTechnique(0);
+                else if (Input.GetKeyDown(KeyCode.Alpha2)) UseTechnique(1);
+                else if (Input.GetKeyDown(KeyCode.Alpha3)) UseTechnique(2);
+                else if (Input.GetKeyDown(KeyCode.E)) UseSkill();
+            }
             if (pendingSave != null) return;
 
             double remaining = Math.Min(Time.unscaledDeltaTime, 0.12);
             while (remaining > 0 && !round.IsFinished && pendingSave == null)
             {
                 double step = Math.Min(remaining, 0.02);
-                round.Tick(step, !InModal && (holding || keyboardHolding));
+                int before = Mathf.CeilToInt((float)round.Health);
+                round.Tick(step, !InModal && !lakePanel && (holding || keyboardHolding));
+                RecordDamage(before);
                 remaining -= step;
                 if (round.IsFinished)
                 {
@@ -400,7 +434,9 @@ namespace VanCan
                 lastPhase = round.Phase;
                 if (round.Phase != RoundPhase.Strike) return;
                 Play(bite);
-                if (options.Vibration && Application.isMobilePlatform) Handheld.Vibrate();
+#if UNITY_ANDROID || UNITY_IOS
+                if (options.Vibration) Handheld.Vibrate();
+#endif
             });
         }
 
@@ -451,15 +487,37 @@ namespace VanCan
             RetrySave();
         }
 
+        private void LateUpdate()
+        {
+            UpdateMusic();
+            WorldArt3D.Stage stage = view == View.Character ? WorldArt3D.Stage.Character
+                : view == View.Fishing || view == View.Prepare || view == View.Result
+                    ? WorldArt3D.Stage.Fishing : WorldArt3D.Stage.Lobby;
+            bool inWater = view == View.Fishing && round != null && !round.IsFinished;
+            int displayedCatch = view == View.Result && round != null && round.Phase == RoundPhase.Won
+                ? round.FishIndex : -1;
+            world.Tick(stage, mapIndex, inWater, inWater && round.Phase == RoundPhase.Strike,
+                inWater && !InModal && (holding || keyboardHolding), farCast,
+                inWater ? (float)round.Distance : 0, options.ReducedMotion, displayedCatch, lakeSlot, lakePeers);
+            if ((view == View.Maps || view == View.FishDetail) && Time.frameCount % 4 == 0)
+                world.BuildNextPreview();
+            else if (view == View.Lobby && !InModal && Time.frameCount % 48 == 0)
+                world.BuildNextPreview();
+        }
+
         private void OnGUI()
         {
             EnsureStyles();
             Matrix4x4 original = GUI.matrix;
             Color originalColor = GUI.color;
             GUI.color = Color.white;
-            Fill(new Rect(0, 0, Screen.width, Screen.height), Ink);
+            bool showcase = view == View.Lobby || view == View.Prepare || view == View.Fishing ||
+                view == View.Character || view == View.Result;
+            Fill(new Rect(0, 0, Screen.width, Screen.height), showcase
+                ? new Color(.027f, .058f, .09f, .06f) : new Color(.025f, .051f, .08f, .90f));
             Rect safe = Screen.safeArea;
             float scale = Mathf.Min(safe.width / Width, safe.height / Height);
+            lobbyGutter = Mathf.Max(0f, (safe.width / scale - Width) * .5f);
             float x = safe.x + (safe.width - Width * scale) / 2f;
             float y = Screen.height - safe.yMax + (safe.height - Height * scale) / 2f;
             GUI.matrix = Matrix4x4.TRS(new Vector3(x, y, 0), Quaternion.identity, new Vector3(scale, scale, 1));
@@ -476,6 +534,7 @@ namespace VanCan
                 case View.Character: DrawCharacter(); break;
                 case View.Rods: DrawRods(); break;
                 case View.Inventory: DrawInventory(); break;
+                case View.FishDetail: DrawFishDetail(); break;
                 case View.Wallet: DrawWallet(); break;
                 case View.Settings: DrawSettings(); break;
             }
@@ -551,58 +610,159 @@ namespace VanCan
             drawingModal = false;
         }
 
+        private static readonly Color LobbyInk = new Color(.035f, .100f, .13f, .86f);
+        private static readonly Color LobbyCream = ColorHex(0xFFE6B2);
+        private static readonly Color LobbyMint = ColorHex(0xCCEDB1);
+
         private void DrawLobby()
         {
-            Header("Câu Cá Vạn Cân", false);
+            float left = 48 - lobbyGutter;
+            float right = 1552 + lobbyGutter;
+            if (Event.current.type == EventType.Repaint)
+                GUI.DrawTexture(new Rect(-lobbyGutter - 48, 0, 650, Height), lobbyShade);
+
             int level = FishingRules.LevelForXp(player.Xp);
             int start = FishingRules.ThresholdForLevel(level);
             int end = FishingRules.ThresholdForLevel(level + 1);
-            string xp = end > start ? $"{Format(player.Xp - start)} / {Format(end - start)} XP" : "Cấp tối đa";
+            Text(new Rect(left, 38, 580, 106), "Câu Cá Vạn Cân", lobbyTitle, LobbyCream);
+            Fill(new Rect(left + 20, 144, 161, 3), LobbyCream, 1);
+            string xp = end > start ? $"{Format(player.Xp - start)}/{Format(end - start)} XP" : "Tối đa";
+            Text(new Rect(left + 20, 158, 385, 38), $"Cấp {level}   ·   {xp}", body, LobbyCream);
+            Bar(new Rect(left + 21, 204, 320, 12),
+                end > start ? (float)(player.Xp - start) / (end - start) : 1, LobbyMint);
+            Text(new Rect(left + 20, 225, 390, 38), $"{Format(player.TotalKg)} kg đã bắt", body, LobbyCream);
 
-            Frame(new Rect(48, 145, 1504, 512), 24, Panel);
-            GUI.BeginGroup(new Rect(50, 147, 1500, 508));
-            Landscape(new Rect(0, 0, 1500, 508), 0);
-            if (!options.ReducedMotion)
+            Rect toolbar = new Rect(right - 515, 38, 515, 65);
+            Fill(toolbar, LobbyInk, 17);
+            Text(new Rect(toolbar.x + 8, toolbar.y, 242, 65),
+                $"Thể lực {player.Energy}/{FishingRules.MaxEnergy}", center, LobbyMint);
+            Fill(new Rect(toolbar.x + 253, 52, 2, 37), LobbyCream);
+            Rect coins = new Rect(toolbar.x + 259, toolbar.y, 175, 65);
+            Text(coins, $"{Format(player.Coins)} xu", center, LobbyCream);
+            if (LobbyClick(coins))
             {
-                float shift = Mathf.Repeat(Time.unscaledTime * 34f, 1600);
-                for (int index = 0; index < 5; index++)
-                {
-                    float offset = Mathf.Repeat(index * 350f - shift, 1600) - 80;
-                    Fill(new Rect(offset, 464, 60, 4), ColorHex(0xA5855A));
-                }
+                walletBack = View.Lobby;
+                Go(View.Wallet);
+                return;
             }
-            float travel = options.ReducedMotion ? 0 : Mathf.Sin(Time.unscaledTime * 0.75f) * 74f;
-            DrawFisher(1160 + travel, 453, 1.55f, false);
-            Fill(new Rect(0, 0, 720, 508), new Color(0.018f, 0.052f, 0.083f, 0.79f));
-            GUI.EndGroup();
+            Fill(new Rect(right - 77, 52, 2, 37), LobbyCream);
+            Rect settings = new Rect(right - 73, toolbar.y, 73, 65);
+            DrawSettingsIcon(settings.center);
+            if (LobbyClick(settings))
+            {
+                Go(View.Settings);
+                return;
+            }
 
-            Text(new Rect(88, 185, 620, 34), "HỒ SƠ CÂU THỦ", label, Accent);
-            Text(new Rect(88, 232, 630, 85), "Sẵn sàng đi câu", title);
-            Text(new Rect(90, 340, 660, 44), $"Cấp {level}  •  {xp}", body);
-            Bar(new Rect(92, 391, 375, 10), end > start ? (float)(player.Xp - start) / (end - start) : 1, Accent);
-            Text(new Rect(90, 429, 650, 52), $"{Format(player.TotalKg)} kg đã bắt", heading);
-            Text(new Rect(90, 481, 640, 49), $"Cần đang dùng  ·  {FishingRules.Rods[player.RodIndex].Name}", small, Muted);
-            if (Action(new Rect(90, 552, 280, 62), "Đi câu cá", round == null ? Accent : PanelLight)) Go(View.Maps);
-            if (round != null && Action(new Rect(389, 552, 290, 62),
-                    round.IsFinished ? "Xem kết quả" : "Tiếp tục lượt", Accent))
+            if (LobbyMenu(new Rect(left, 282, 340, 104), 0, "Nhân vật", $"Cấp {player.CharacterLevel}", View.Character))
+                return;
+            if (LobbyMenu(new Rect(left, 405, 340, 104), 1, "Cần câu", FishingRules.Rods[player.RodIndex].Name, View.Rods))
+                return;
+            if (LobbyMenu(new Rect(left, 528, 340, 104), 2, "Kho cá", $"{Format(InventoryCount())} con trong kho", View.Inventory))
+                return;
+
+            bool canClaim = FishingRules.CheckInDay(DateTime.UtcNow) > player.LastCheckInDay;
+            if (Action(new Rect(left, 657, 340, 59), canClaim ? "Điểm danh · +250 xu" : "Đã điểm danh hôm nay",
+                PanelLight, canClaim) && FishingRules.ClaimCheckIn(player, DateTime.UtcNow))
+                SavePlayer(() => Notice("Đã nhận 250 xu điểm danh"));
+
+            Rect departure = new Rect(right - 418, 737, 418, 112);
+            Text(new Rect(departure.x, 687, departure.width, 40),
+                $"Đã mở {UnlockedCount()}/{FishingRules.Maps.Length} điểm câu", center, LobbyCream);
+            if (lobbyIconAtlas != null)
+                DrawLobbySprite(departure, 3);
+            else
+                Frame(departure, 36, ColorHex(0xA43B22), LobbyCream);
+            Text(departure, "Đi câu cá", lobbyButtonTitle, LobbyCream);
+            if (LobbyClick(departure))
+            {
+                Go(View.Maps);
+                return;
+            }
+
+            if (round != null && Action(new Rect(right - 330, 620, 330, 53),
+                    round.IsFinished ? "Xem kết quả" : "Tiếp tục lượt", LobbyInk, true, LobbyCream))
                 ContinueRound();
-
-            LobbyTile(new Rect(48, 690, 360, 149), "Nhân vật", $"Cấp nhân vật {player.CharacterLevel}", View.Character);
-            LobbyTile(new Rect(430, 690, 360, 149), "Cần câu", FishingRules.Rods[player.RodIndex].Name, View.Rods);
-            LobbyTile(new Rect(812, 690, 360, 149), "Kho cá", $"{Format(InventoryCount())} con trong kho", View.Inventory);
-            LobbyTile(new Rect(1194, 690, 358, 149), "Cài đặt", "Nhạc, âm thanh và rung", View.Settings);
         }
 
-        private void LobbyTile(Rect bounds, string name, string subtitle, View destination)
+        private bool LobbyMenu(Rect item, int icon, string name, string subtitle, View destination)
         {
-            if (Tile(bounds))
+            if (!InModal && item.Contains(Event.current.mousePosition))
+                Fill(item, LobbyInk, 10);
+            Rect iconRect = new Rect(item.x + 1, item.y + 4, 117, 95);
+            if (lobbyIconAtlas != null)
+                DrawLobbySprite(iconRect, icon);
+            Fill(new Rect(item.x + 129, item.y + 12, 1, 78), LobbyCream);
+            Text(new Rect(item.x + 149, item.y + 7, 185, 48), name, lobbyMenuTitle, LobbyCream);
+            Text(new Rect(item.x + 151, item.y + 56, 184, 35), subtitle, small, LobbyCream);
+            if (!LobbyClick(item)) return false;
+
+            if (destination == View.Rods)
             {
-                if (destination == View.Rods) { rodsBack = View.Lobby; rodIndex = player.RodIndex; }
-                Go(destination);
+                rodsBack = View.Lobby;
+                SelectRodsTab(player.RodIndex);
             }
-            Text(new Rect(bounds.x + 24, bounds.y + 23, bounds.width - 62, 48), name, heading);
-            Text(new Rect(bounds.x + 25, bounds.y + 73, bounds.width - 52, 50), subtitle, small, Muted);
-            Text(new Rect(bounds.xMax - 36, bounds.y + 22, 27, 48), "›", heading, Accent);
+            Go(destination);
+            return true;
+        }
+
+        private bool LobbyClick(Rect rect)
+        {
+            if (InModal || !GUI.Button(rect, GUIContent.none, GUIStyle.none)) return false;
+            Play(tap);
+            return true;
+        }
+
+        private static Texture2D CreateLobbyShade()
+        {
+            const int size = 64;
+            var blend = new Texture2D(size, 1, TextureFormat.RGBA32, false)
+            {
+                name = "Lobby HUD contrast",
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+            for (int x = 0; x < size; x++)
+                blend.SetPixel(x, 0, new Color(.018f, .084f, .125f, Mathf.SmoothStep(.91f, 0f, x / (size - 1f))));
+            blend.Apply(false, true);
+            return blend;
+        }
+
+        private void DrawLobbySprite(Rect rect, int icon)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            Rect region = LobbySpriteRegions[icon];
+            float aspect = region.width * lobbyIconAtlas.width / (region.height * lobbyIconAtlas.height);
+            float width = Mathf.Min(rect.width, rect.height * aspect);
+            float height = width / aspect;
+            GUI.DrawTextureWithTexCoords(
+                new Rect(rect.center.x - width / 2, rect.center.y - height / 2, width, height),
+                lobbyIconAtlas, region, true);
+        }
+
+        private static readonly Rect[] LobbySpriteRegions =
+        {
+            LobbySprite(36, 385, 378, 632), LobbySprite(419, 369, 716, 631),
+            LobbySprite(777, 376, 1075, 639), LobbySprite(1117, 443, 1530, 575)
+        };
+
+        private static Rect LobbySprite(int left, int top, int right, int bottom)
+        {
+            return new Rect(left / 1536f, (1024 - bottom) / 1024f,
+                (right - left) / 1536f, (bottom - top) / 1024f);
+        }
+
+        private static void DrawSettingsIcon(Vector2 middle)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            for (int tooth = 0; tooth < 8; tooth++)
+            {
+                float angle = tooth * Mathf.PI / 4f;
+                Vector2 tip = middle + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * 17;
+                Fill(new Rect(tip.x - 4, tip.y - 4, 8, 8), LobbyCream, 1);
+            }
+            Ellipse(middle.x, middle.y, 31, 31, LobbyCream);
+            Ellipse(middle.x, middle.y, 12, 12, LobbyInk);
         }
 
         private void DrawMaps()
@@ -610,7 +770,7 @@ namespace VanCan
             Header("Chọn điểm câu");
             int level = FishingRules.LevelForXp(player.Xp);
             Text(new Rect(51, 127, 1498, 39),
-                $"Cấp tài khoản {level}  ·  {UnlockedCount()} / {FishingRules.Maps.Length} điểm câu đã mở", body, Muted);
+                $"Cấp hồ sơ {level}  ·  {UnlockedCount()} / {FishingRules.Maps.Length} điểm câu đã mở", body, Muted);
 
             for (int index = 0; index < FishingRules.Maps.Length; index++)
             {
@@ -619,7 +779,7 @@ namespace VanCan
                 bool unlocked = FishingRules.IsUnlocked(player, index);
                 bool selected = Tile(tile);
                 GUI.BeginGroup(new Rect(tile.x + 3, tile.y + 3, tile.width - 6, 176));
-                Landscape(new Rect(0, 0, tile.width - 6, 176), index + 1);
+                MapPreview(new Rect(0, 0, tile.width - 6, 176), index);
                 if (!unlocked) Fill(new Rect(0, 0, tile.width - 6, 176), new Color(0, 0.03f, 0.06f, 0.38f));
                 GUI.EndGroup();
                 Text(new Rect(tile.x + 22, tile.y + 187, tile.width - 44, 46), map.Name, heading);
@@ -638,12 +798,12 @@ namespace VanCan
             FishingRod rod = FishingRules.Rods[player.RodIndex];
             bool unlocked = FishingRules.IsUnlocked(player, mapIndex);
             Header("Chi tiết điểm câu");
-            Frame(new Rect(48, 146, 908, 653), 24, Panel);
-            GUI.BeginGroup(new Rect(51, 149, 902, 443));
-            Landscape(new Rect(0, 0, 902, 443), mapIndex + 1);
-            GUI.EndGroup();
-            Text(new Rect(79, 606, 850, 66), map.Name, title);
-            Text(new Rect(82, 684, 829, 85), map.Description, body, Muted);
+            Frame(new Rect(48, 508, 885, 305), 24, new Color(.025f, .075f, .101f, .91f));
+            Text(new Rect(79, 527, 818, 66), map.Name, title);
+            Text(new Rect(82, 597, 816, 62), map.Description, body, Muted);
+            Fill(new Rect(81, 667, 820, 1), Border);
+            Text(new Rect(82, 676, 813, 33), farCast ? "CÁ CÓ THỂ GẶP · XA BỜ" : "CÁ CÓ THỂ GẶP · GẦN BỜ", label, Accent);
+            DrawMapCatchPreview();
 
             Frame(new Rect(988, 146, 564, 653), 22, Panel);
             Text(new Rect(1020, 173, 500, 59), unlocked ? "Chuẩn bị chuyến câu" : $"Mở ở cấp {map.Level}", heading, unlocked ? White : Gold);
@@ -662,7 +822,7 @@ namespace VanCan
             if (Action(new Rect(1020, 460, 235, 50), "Đổi cần", PanelLight))
             {
                 rodsBack = View.Prepare;
-                rodIndex = player.RodIndex;
+                SelectRodsTab(player.RodIndex);
                 Go(View.Rods);
             }
 
@@ -674,12 +834,29 @@ namespace VanCan
             if (!hasFarRange)
                 Text(new Rect(1020, 649, 500, 34), $"Tầm thả {map.FarRange} để câu xa bờ", small, Muted);
             bool energy = player.Energy >= FishingRules.EnergyPerCast;
-            string enter = energy ? "Vào điểm câu" : "Thiếu thể lực";
+            string enter = energy ? "Vào điểm câu" : "Vào hồ · Chưa đủ thể lực";
             if (round != null) enter = round.IsFinished ? "Xem kết quả trước" : "Tiếp tục lượt đang câu";
-            if (Action(new Rect(1020, 715, 500, 58), enter, Accent, round != null || energy))
+            if (Action(new Rect(1020, 715, 500, 58), enter, Accent))
             {
                 if (round == null) Go(View.Fishing);
                 else ContinueRound();
+            }
+        }
+
+        private void DrawMapCatchPreview()
+        {
+            int firstFish = mapIndex * 4 + (farCast ? 1 : 0);
+            for (int slot = 0; slot < 3; slot++)
+            {
+                int fishIndex = firstFish + slot;
+                FishDef fish = FishingRules.Fish[fishIndex];
+                float x = 80 + slot * 276;
+                bool known = player.SeenFish[fishIndex] || player.Inventory[fishIndex] > 0;
+                Fill(new Rect(x, 718, 262, 71), Panel, 10);
+                DrawFish(x + 40, 754, .54f, known ? FishColor(fishIndex) : Border);
+                Text(new Rect(x + 72, 721, 183, 35), known ? fish.Name : "Chưa khám phá", small);
+                if (known)
+                    Text(new Rect(x + 72, 756, 183, 27), $"{Format(fish.Kg)} kg", small, Muted);
             }
         }
 
@@ -687,44 +864,20 @@ namespace VanCan
         {
             FishingMap map = FishingRules.Maps[mapIndex];
             Header(map.Name);
-            Rect stage = new Rect(48, 135, 1504, 527);
-            Frame(stage, 20, Panel);
-            GUI.BeginGroup(new Rect(50, 137, 1500, 523));
-            Landscape(new Rect(0, 0, 1500, 523), mapIndex + 1);
-            float wave = options.ReducedMotion ? 0 : Mathf.Sin(Time.unscaledTime * 4.2f) * 4;
-            float bobber = round == null ? 700 : 380 + (float)round.Distance * 6f;
-            DrawFisher(186, 451, 1.45f, true);
-            Line(new Vector2(231, 350), new Vector2(382, 223), ColorHex(0x65442E), 5);
-            if (round != null)
+            DrawLakeEntry();
+            if (lakePanel)
             {
-                Line(new Vector2(382, 223), new Vector2(bobber, 399 + wave), White, 2);
-                Fill(new Rect(bobber - 4, 390 + wave, 8, 17), Accent, 5);
-                Fill(new Rect(bobber - 4, 399 + wave, 8, 8), Gold, 1);
-                if (round.Phase == RoundPhase.Strike)
-                    Fill(new Rect(bobber - 13, 381 + wave, 26, 3), Gold, 1);
-            }
-            GUI.EndGroup();
-
-            if (round == null)
-            {
-                Frame(new Rect(48, 688, 1504, 143), 22, Panel);
-                Text(new Rect(79, 712, 940, 47), "Chọn thời điểm thả", heading);
-                Text(new Rect(80, 763, 940, 39), $"{(farCast ? "Xa bờ" : "Gần bờ")}  ·  {FishingRules.EnergyPerCast} thể lực mỗi lượt", body, Muted);
-                if (Action(new Rect(1188, 731, 330, 65), "Thả câu", Accent, FishingRules.CanCast(player, mapIndex, farCast)))
-                {
-                    levelAtCast = FishingRules.LevelForXp(player.Xp);
-                    round = FishingRules.Start(player, mapIndex, farCast, random);
-                    if (round != null)
-                    {
-                        lastPhase = round.Phase;
-                        SavePlayer(failureTitle: "Chưa lưu được lượt câu");
-                    }
-                    else Notice("Không thể thả câu. Kiểm tra thể lực và tầm cần.");
-                }
+                DrawLakePanel();
                 return;
             }
 
-            Frame(new Rect(48, 688, 1504, 143), 22, Panel);
+            if (round == null)
+            {
+                DrawCastMeter();
+                return;
+            }
+
+            Frame(new Rect(48, 700, 1504, 132), 22, new Color(.023f, .069f, .092f, .93f));
             bool fight = round.Phase == RoundPhase.Fight;
             bool striking = round.Phase == RoundPhase.Strike;
 
@@ -733,14 +886,15 @@ namespace VanCan
                 Color tensionColor = round.Tension >= 80 ? Red : round.Tension >= 60 ? Gold : Accent;
                 Gauge(new Rect(78, 715, 275, 96), "Độ căng", (float)round.Tension / 100f, tensionColor,
                     round.Tension >= 80 ? "Nguy hiểm" : $"{Mathf.RoundToInt((float)round.Tension)}%");
-                Gauge(new Rect(380, 715, 245, 96), "Khoảng cách", (float)round.Distance / 100f, Accent, $"{Mathf.CeilToInt((float)round.Distance)}");
-                Gauge(new Rect(652, 715, 245, 96), "Sức cá", (float)(round.Health / round.Fish.Hp), Gold, $"{Mathf.CeilToInt((float)round.Health)}");
-                if (Action(new Rect(925, 741, 196, 61), "Kỹ năng", PanelLight, round.SkillAvailable))
-                    UseSkill();
-                HoldAction(new Rect(1145, 731, 373, 71), "Giữ để kéo");
-                Fill(new Rect(51, 150, 266, 90), new Color(0.025f, 0.08f, 0.1f, 0.84f), 15);
-                Text(new Rect(72, 159, 225, 36), $"{Mathf.CeilToInt((float)round.TimeLeft)} giây còn lại", body);
-                Text(new Rect(72, 196, 225, 32), "Nhả để giảm căng", small, Muted);
+                Gauge(new Rect(380, 715, 230, 96), "Khoảng cách", (float)round.Distance / 100f,
+                    Accent, $"{Mathf.CeilToInt((float)round.Distance)} m");
+                int direction = round.RequiredDirection;
+                if (Action(new Rect(640, 731, 140, 65), "← Trái", direction < 0 ? Gold : PanelLight, direction != 0))
+                    PullSide(-1);
+                if (Action(new Rect(792, 731, 140, 65), "Phải →", direction > 0 ? Gold : PanelLight, direction != 0))
+                    PullSide(1);
+                HoldAction(new Rect(1145, 731, 373, 71), "Giữ kéo dây");
+                DrawFightStatus();
             }
             else
             {
@@ -786,11 +940,7 @@ namespace VanCan
             }
 
             bool won = round.Phase == RoundPhase.Won;
-            Frame(new Rect(222, 156, 1156, 654), 24, Panel);
-            GUI.BeginGroup(new Rect(225, 159, 1150, 294));
-            Landscape(new Rect(0, 0, 1150, 294), mapIndex + 1);
-            if (won) DrawFish(575, 149, 2.75f, Gold);
-            GUI.EndGroup();
+            Frame(new Rect(48, 249, 1000, 545), 28, new Color(.023f, .069f, .092f, .93f));
             string outcome = won ? "BẮT THÀNH CÔNG" : "LƯỢT CÂU KẾT THÚC";
             int levelNow = FishingRules.LevelForXp(player.Xp);
             if (won && levelNow > levelAtCast)
@@ -799,31 +949,27 @@ namespace VanCan
                 foreach (FishingMap map in FishingRules.Maps)
                     if (map.Level > levelAtCast && map.Level <= levelNow) outcome += $"  ·  Đã mở {map.Name}";
             }
-            Text(new Rect(269, 475, 1062, 43), outcome, label, won ? Accent : Gold);
-            Text(new Rect(267, 531, 1065, 70), won ? round.Fish.Name : "Chưa bắt được cá", title);
-            Text(new Rect(271, 608, 1062, 53), won
+            Text(new Rect(85, 334, 926, 90), outcome, label, won ? Accent : Gold);
+            Text(new Rect(85, 435, 926, 70), won ? round.Fish.Name : "Chưa bắt được cá", title);
+            Text(new Rect(85, 536, 926, 70), won
                 ? $"{Format(round.Fish.Kg)} kg  ·  +{Format(round.XpGained)} XP  ·  Cá đã vào kho"
                 : (string.IsNullOrEmpty(round.Reason) ? "Hãy thử lại ở lượt sau." : round.Reason), body, Muted);
-            if (Action(new Rect(269, 702, 254, 62), "Về sảnh", PanelLight)) LeaveResult(View.Lobby);
-            if (Action(new Rect(545, 702, 254, 62), "Đổi điểm câu", PanelLight)) LeaveResult(View.Maps);
-            if (Action(new Rect(1020, 702, 311, 62), "Câu tiếp", Accent, player.Energy >= FishingRules.EnergyPerCast))
+            if (Action(new Rect(85, 682, 243, 64), "Về sảnh", PanelLight)) LeaveResult(View.Lobby);
+            if (Action(new Rect(345, 682, 279, 64), "Đổi điểm câu", PanelLight)) LeaveResult(View.Maps);
+            if (Action(new Rect(649, 682, 362, 64), "Câu tiếp", Accent, player.Energy >= FishingRules.EnergyPerCast))
                 LeaveResult(View.Fishing);
         }
 
         private void DrawCharacter()
         {
             Header("Nhân vật");
-            Frame(new Rect(48, 148, 680, 653), 24, Panel);
-            GUI.BeginGroup(new Rect(51, 151, 674, 428));
-            Landscape(new Rect(0, 0, 674, 428), 0);
-            DrawFisher(332, 381, 2.55f, false);
-            GUI.EndGroup();
-            Text(new Rect(84, 609, 607, 70), "Câu thủ ven sông", title);
-            Text(new Rect(87, 690, 607, 51), "Đang trang bị", body, Accent);
+            Frame(new Rect(48, 669, 680, 130), 20, new Color(.025f, .075f, .101f, .88f));
+            Text(new Rect(84, 678, 607, 66), "Câu thủ ven sông", heading);
+            Text(new Rect(87, 744, 607, 40), "Đang trang bị", small, Accent);
 
             Frame(new Rect(761, 148, 791, 653), 24, Panel);
             Text(new Rect(796, 188, 715, 62), $"Cấp nhân vật {player.CharacterLevel}", heading);
-            Text(new Rect(796, 265, 715, 97), "Tăng sức kéo sau mỗi cấp nhân vật.\nCấp tài khoản quyết định điểm câu có thể vào.", body, Muted);
+            Text(new Rect(796, 265, 715, 97), "Tăng sức kéo sau mỗi cấp nhân vật.\nCấp hồ sơ quyết định điểm câu có thể vào.", body, Muted);
             Fill(new Rect(796, 389, 715, 1), Border);
             Text(new Rect(796, 420, 715, 52), "Giữ dây", heading);
             Text(new Rect(796, 477, 715, 78), "Kỹ năng hỗ trợ khi kéo cá. Dùng một lần mỗi lượt.", body, Muted);
@@ -837,110 +983,6 @@ namespace VanCan
                     SavePlayer(() => Notice($"Nhân vật lên cấp {player.CharacterLevel}"));
                 }
             }
-        }
-
-        private void DrawRods()
-        {
-            Header("Cần câu");
-            for (int index = 0; index < FishingRules.Rods.Length; index++)
-            {
-                FishingRod rod = FishingRules.Rods[index];
-                Rect tile = new Rect(48 + index % 2 * 419, 150 + index / 2 * 227, 403, 205);
-                if (Tile(tile, rodIndex == index)) rodIndex = index;
-                DrawRod(tile.x + 26, tile.y + 22, index, 1);
-                Text(new Rect(tile.x + 25, tile.y + 102, tile.width - 50, 40), rod.Name, cardTitle);
-                string state = RodState(index);
-                Text(new Rect(tile.x + 25, tile.y + 149, tile.width - 50, 32), state, small, index == player.RodIndex ? Accent : Muted);
-            }
-
-            FishingRod active = FishingRules.Rods[rodIndex];
-            bool owned = player.OwnedRods[rodIndex];
-            bool equipped = player.RodIndex == rodIndex;
-            int level = FishingRules.LevelForXp(player.Xp);
-            Frame(new Rect(908, 150, 644, 659), 22, Panel);
-            DrawRod(1005, 195, rodIndex, 2.35f);
-            Text(new Rect(944, 407, 573, 66), active.Name, title);
-            Text(new Rect(944, 494, 573, 104),
-                $"Lực kéo {active.Pull}  ·  Làm cá mệt {active.Damage}\nTầm thả {active.Range}  ·  Yêu cầu cấp {active.Level}", body, Muted);
-
-            string action = equipped ? "Đang trang bị" : owned ? "Trang bị" : $"Mua và trang bị  ·  {Format(active.Price)} xu";
-            bool canAct = !equipped && (owned || level >= active.Level && player.Coins >= active.Price);
-            if (!canAct && !owned)
-                Text(new Rect(944, 625, 573, 38), level < active.Level ? $"Mở khi đạt cấp tài khoản {active.Level}" : "Chưa đủ xu", body, Gold);
-            if (Action(new Rect(944, 710, 573, 58), action, Accent, canAct))
-            {
-                if (FishingRules.BuyOrEquipRod(player, rodIndex))
-                {
-                    SavePlayer(() => Notice("Đã trang bị cần câu"));
-                }
-            }
-        }
-
-        private string RodState(int index)
-        {
-            if (index == player.RodIndex) return "Đang trang bị";
-            if (player.OwnedRods[index]) return "Đã sở hữu";
-            FishingRod rod = FishingRules.Rods[index];
-            return FishingRules.LevelForXp(player.Xp) < rod.Level ? $"Mở ở cấp {rod.Level}" : $"{Format(rod.Price)} xu";
-        }
-
-        private void DrawInventory()
-        {
-            Header("Kho cá");
-            if (Action(new Rect(48, 142, 204, 48), "Đang có", !showCollection ? Accent : PanelLight))
-            {
-                showCollection = false;
-                inventoryScroll = Vector2.zero;
-            }
-            if (Action(new Rect(269, 142, 204, 48), "Bộ sưu tập", showCollection ? Accent : PanelLight))
-            {
-                showCollection = true;
-                inventoryScroll = Vector2.zero;
-            }
-            long total = InventoryCount();
-            Text(new Rect(511, 142, 630, 48), $"{Format(total)} con trong kho", body, Muted);
-            if (Action(new Rect(1250, 142, 302, 48), "Bán toàn bộ kho", Gold, total > 0))
-                sellAllDialog = true;
-
-            int count = 0;
-            for (int index = 0; index < FishingRules.Fish.Length; index++)
-                if (showCollection || player.Inventory[index] > 0) count++;
-
-            if (count == 0)
-            {
-                Frame(new Rect(48, 224, 1504, 377), 24, Panel);
-                Text(new Rect(88, 285, 1300, 75), "Kho cá đang trống", title);
-                Text(new Rect(90, 372, 1298, 55), "Cá bắt được sẽ xuất hiện ở đây để bán lấy xu.", body, Muted);
-                if (Action(new Rect(90, 479, 276, 61), "Chọn điểm câu", Accent)) Go(View.Maps);
-            }
-            else
-            {
-                inventoryScroll = GUI.BeginScrollView(new Rect(48, 222, 1504, 603), inventoryScroll,
-                    new Rect(0, 0, 1485, Mathf.Max(600, Mathf.CeilToInt(count / 3f) * 195)));
-                int displayed = 0;
-                for (int index = 0; index < FishingRules.Fish.Length; index++)
-                {
-                    if (!showCollection && player.Inventory[index] == 0) continue;
-                    FishDef fish = FishingRules.Fish[index];
-                    Rect tile = new Rect(displayed % 3 * 499, displayed / 3 * 195, 481, 178);
-                    displayed++;
-                    Frame(tile, 16, Panel);
-                    bool seen = player.SeenFish[index] || player.Inventory[index] > 0;
-                    DrawFish(tile.x + 65, tile.y + 89, 1.05f, seen ? FishColor(index) : Border);
-                    Text(new Rect(tile.x + 125, tile.y + 17, 334, 44), seen ? fish.Name : "Cá chưa khám phá", cardTitle);
-                    if (!seen) continue;
-                    Text(new Rect(tile.x + 125, tile.y + 63, 326, 33),
-                        $"{Format(fish.Kg)} kg  ·  Kho {Format(player.Inventory[index])}", small, Muted);
-                    Text(new Rect(tile.x + 125, tile.y + 108, 203, 42), $"{Format(fish.Price)} xu/con", small, Gold);
-                    if (Action(new Rect(tile.x + 348, tile.y + 102, 109, 53), "Bán", PanelLight, player.Inventory[index] > 0))
-                    {
-                        sellIndex = index;
-                        quantity = 1;
-                    }
-                }
-                GUI.EndScrollView();
-            }
-            if ((sellAllDialog || sellIndex >= 0) && pendingSave == null) DrawSaleDialog();
         }
 
         private void DrawSaleDialog()
@@ -1049,7 +1091,9 @@ namespace VanCan
         {
             if (loadFailed || pendingSave != null || (view == View.Fishing && resumeRequired)) return;
             if (sellAllDialog || sellIndex >= 0) { CloseSale(); return; }
+            if (GearConfirmationOpen) { CloseGearConfirmation(); return; }
             if (abandonDialog) { abandonDialog = false; return; }
+            if (lakePanel && view == View.Fishing) { lakePanel = false; return; }
             switch (view)
             {
                 case View.Lobby: return;
@@ -1061,6 +1105,7 @@ namespace VanCan
                     else if (!round.IsFinished) abandonDialog = true;
                     return;
                 case View.Rods: Go(rodsBack); return;
+                case View.FishDetail: BackToFishCatalog(); return;
                 case View.Wallet: Go(walletBack); return;
                 case View.Result: LeaveResult(View.Maps); return;
                 default: Go(View.Lobby); return;
@@ -1069,15 +1114,14 @@ namespace VanCan
 
         private void Go(View destination)
         {
+            if (destination != View.Fishing) lakePanel = false;
+            if (destination != View.Fishing && destination != View.Result) LeaveLake();
             view = destination;
+            castClock = Time.unscaledTime;
             holding = false;
             keyboardHolding = false;
             notice = null;
-            if (destination == View.Inventory)
-            {
-                showCollection = false;
-                inventoryScroll = Vector2.zero;
-            }
+            if (destination == View.Inventory) ResetFishCatalog();
         }
 
         private void Notice(string message)
@@ -1121,6 +1165,9 @@ namespace VanCan
             number = Style(66, FontStyle.Bold);
             center = Style(23, FontStyle.Bold, TextAnchor.MiddleCenter);
             buttonText = Style(25, FontStyle.Bold, TextAnchor.MiddleCenter);
+            lobbyTitle = Style(61, FontStyle.BoldAndItalic);
+            lobbyMenuTitle = Style(32, FontStyle.BoldAndItalic);
+            lobbyButtonTitle = Style(44, FontStyle.BoldAndItalic, TextAnchor.MiddleCenter);
         }
 
         private GUIStyle Style(int size, FontStyle style, TextAnchor alignment = TextAnchor.MiddleLeft)
@@ -1149,7 +1196,7 @@ namespace VanCan
 
         private bool InModal
         {
-            get { return loadFailed || pendingSave != null || abandonDialog || sellAllDialog || sellIndex >= 0 || (view == View.Fishing && resumeRequired); }
+            get { return loadFailed || pendingSave != null || abandonDialog || GearConfirmationOpen || sellAllDialog || sellIndex >= 0 || (view == View.Fishing && resumeRequired); }
         }
 
         private bool drawingModal;
@@ -1243,211 +1290,12 @@ namespace VanCan
             return value.ToString("N0", Vietnamese);
         }
 
-        private void Landscape(Rect rect, int index)
+        private void MapPreview(Rect rect, int index)
         {
             if (Event.current.type != EventType.Repaint) return;
-            if (art[index] == null) art[index] = CreateLandscape(index);
-            GUI.DrawTexture(rect, art[index], ScaleMode.ScaleAndCrop);
-        }
-
-        private static readonly int[,] LandscapeColors =
-        {
-            { 0x112538, 0x627479, 0x1D3950, 0x263950, 0x38404B, 0x213340, 0xFFCC86 },
-            { 0x3D7286, 0xE5BD8C, 0x537B78, 0x305E54, 0x4A998F, 0x486643, 0xFFE2A7 },
-            { 0x2B587E, 0x9ED2BF, 0x4E827E, 0x315B5D, 0x408DA0, 0x435C34, 0xF1DE91 },
-            { 0x437391, 0xEEC190, 0x5F8491, 0xBD9172, 0x3F899B, 0xC29063, 0xFFD9A0 },
-            { 0x21435D, 0xA9B7BB, 0x587687, 0x2D4A61, 0x467E92, 0x526970, 0xBDD8D1 },
-            { 0x644861, 0xE6A475, 0xAD756F, 0x7D615B, 0x64818A, 0x9F684A, 0xFFCD8D },
-            { 0x244E75, 0xF1B296, 0x737C95, 0x4A5F7D, 0x3D779F, 0x465A6D, 0xFFDF9A },
-        };
-
-        private static Texture2D CreateLandscape(int index)
-        {
-            const int width = 600;
-            const int height = 280;
-            Color32[] pixels = new Color32[width * height];
-            System.Random scenery = new System.Random(190 + index * 73);
-
-            Color sky = ColorHex(LandscapeColors[index, 0]);
-            Color horizon = ColorHex(LandscapeColors[index, 1]);
-            Color farHill = ColorHex(LandscapeColors[index, 2]);
-            Color nearHill = ColorHex(LandscapeColors[index, 3]);
-            Color water = ColorHex(LandscapeColors[index, 4]);
-            Color ground = ColorHex(LandscapeColors[index, 5]);
-            Color sun = ColorHex(LandscapeColors[index, 6]);
-
-            for (int row = 0; row < height; row++)
-            {
-                float blend = Mathf.Clamp01(row / 185f);
-                Color32 color = Color.Lerp(sky, horizon, blend * blend);
-                for (int column = 0; column < width; column++)
-                    pixels[(height - row - 1) * width + column] = color;
-            }
-
-            int sunX = index == 0 ? 483 : 436 + ((index * 29) % 67);
-            int sunY = index == 0 ? 62 : 75 - (index % 3) * 7;
-            PaintEllipse(pixels, width, height, sunX, sunY, 38, 38, Color.Lerp(sun, horizon, 0.5f));
-            PaintEllipse(pixels, width, height, sunX, sunY, 29, 29, sun);
-            for (int i = 0; i < 20; i++)
-            {
-                int cloudX = scenery.Next(width);
-                int cloudY = scenery.Next(34, 137);
-                PaintEllipse(pixels, width, height, cloudX, cloudY,
-                    scenery.Next(12, 49), scenery.Next(1, 4), Color.Lerp(horizon, sky, 0.43f + 0.29f * (float)scenery.NextDouble()));
-            }
-
-            for (int column = 0; column < width; column++)
-            {
-                int farTop = 142 + Mathf.RoundToInt(20 * Mathf.Sin(column / 63f + index) + 8 * Mathf.Sin(column / 24f));
-                int nearTop = 168 + Mathf.RoundToInt(13 * Mathf.Sin(column / 71f + index * 1.5f) + 5 * Mathf.Sin(column / 33f));
-                for (int row = farTop; row < height; row++)
-                    pixels[(height - row - 1) * width + column] = row < nearTop ? (Color32)farHill : (Color32)nearHill;
-            }
-
-            if (index == 0)
-            {
-                PaintTown(pixels, width, height, scenery, ground);
-            }
-            else
-            {
-                int shoreline = index == 4 ? 173 : 181;
-                for (int row = shoreline; row < height; row++)
-                {
-                    float depth = (row - shoreline) / (float)(height - shoreline);
-                    Color32 currentWater = Color.Lerp(water, Color.Lerp(sky, nearHill, 0.35f), depth * 0.64f);
-                    for (int col = 0; col < width; col++)
-                    {
-                        float bank = 31 + depth * depth * (index == 3 ? 329f : 239f) + 11 * Mathf.Sin(row / 25f + index);
-                        pixels[(height - row - 1) * width + col] = col < bank ? (Color32)ground : currentWater;
-                    }
-                }
-
-                for (int i = 0; i < 180; i++)
-                {
-                    int waveY = scenery.Next(shoreline + 1, height);
-                    float depth = (waveY - shoreline) / (float)(height - shoreline);
-                    int waveX = scenery.Next(55 + Mathf.RoundToInt(depth * depth * 310f), width);
-                    Color ripple = Color.Lerp(water, (Mathf.Abs(waveX - sunX) < 70 ? sun : horizon),
-                        (float)scenery.NextDouble() * 0.41f);
-                    PaintEllipse(pixels, width, height, waveX, waveY, scenery.Next(2, 19), 0, ripple);
-                }
-
-                if (index == 4)
-                {
-                    PaintRect(pixels, width, height, 6, 158, 272, 13, ground);
-                    for (int i = 28; i < 258; i += 20)
-                    {
-                        PaintRect(pixels, width, height, i, 171, 9, 21, nearHill);
-                        PaintRect(pixels, width, height, i + 9, 175, 3, 14, horizon);
-                    }
-                }
-
-                for (int i = 0; i < 40; i++)
-                {
-                    int x = scenery.Next(0, 133);
-                    int y = scenery.Next(229, 288);
-                    int bank = 30 + Mathf.RoundToInt(Mathf.Pow((y - shoreline) / (float)(height - shoreline), 2) * 220);
-                    if (x > bank) continue;
-                    Color brush = Color.Lerp(ground, i % 4 == 0 ? sun : nearHill, (float)scenery.NextDouble() * 0.72f);
-                    PaintEllipse(pixels, width, height, x, y, scenery.Next(7, 22), scenery.Next(2, 9), brush);
-                }
-
-                if (index != 3 && index != 4)
-                {
-                    Color leaves = index == 5 ? ColorHex(0xBB6348) : Color.Lerp(nearHill, ground, 0.8f);
-                    for (int tree = 0; tree < 7; tree++)
-                    {
-                        int x = scenery.Next(-8, 72);
-                        int y = scenery.Next(108, 218);
-                        PaintRect(pixels, width, height, x - 3, y + 5, 7, 43, ground);
-                        PaintEllipse(pixels, width, height, x, y, 14, 19, leaves);
-                        PaintEllipse(pixels, width, height, x + 9, y + 10, 11, 14, Color.Lerp(leaves, sun, 0.17f));
-                    }
-                }
-            }
-
-            Texture2D texture = new Texture2D(width, height, TextureFormat.RGBA32, false);
-            texture.name = "VanCan landscape " + index;
-            texture.wrapMode = TextureWrapMode.Clamp;
-            texture.filterMode = FilterMode.Bilinear;
-            texture.SetPixels32(pixels);
-            texture.Apply(false, true);
-            return texture;
-        }
-
-        private static void PaintTown(Color32[] pixels, int width, int height, System.Random scenery, Color ground)
-        {
-            Color facade = ColorHex(0x334654);
-            for (int x = 0; x < width; x += scenery.Next(28, 54))
-            {
-                int buildingHeight = scenery.Next(34, 86);
-                PaintRect(pixels, width, height, x, 207 - buildingHeight, 42, buildingHeight, Color.Lerp(facade, ground, scenery.Next(0, 6) * 0.12f));
-                for (int column = 0; column < 4; column++)
-                for (int row = 0; row < buildingHeight - 8; row += 13)
-                    if (scenery.Next(0, 5) > 1)
-                        PaintRect(pixels, width, height, x + 5 + column * 9, 212 - buildingHeight + row, 3, 6,
-                            ColorHex(scenery.Next(0, 2) == 0 ? 0xBF9764 : 0x775D55));
-            }
-
-            PaintRect(pixels, width, height, 0, 203, width, 10, ColorHex(0x766C60));
-            PaintRect(pixels, width, height, 0, 214, width, height - 214, ground);
-            for (int x = 24; x < width; x += 125)
-            {
-                PaintRect(pixels, width, height, x, 146, 3, 66, ColorHex(0x223340));
-                PaintRect(pixels, width, height, x, 146, 15, 3, ColorHex(0x223340));
-                PaintEllipse(pixels, width, height, x + 16, 150, 6, 3, ColorHex(0xFFD797));
-            }
-            for (int x = 30; x < width; x += 48)
-                PaintRect(pixels, width, height, x, 254, 28, 2, ColorHex(0xBD986D));
-        }
-
-        private static void PaintRect(Color32[] pixels, int width, int height, int x, int y, int sizeX, int sizeY, Color32 color)
-        {
-            for (int row = Mathf.Max(0, y); row < Mathf.Min(height, y + sizeY); row++)
-            for (int column = Mathf.Max(0, x); column < Mathf.Min(width, x + sizeX); column++)
-                pixels[(height - row - 1) * width + column] = color;
-        }
-
-        private static void PaintEllipse(Color32[] pixels, int width, int height, int x, int y, int radiusX, int radiusY, Color32 color)
-        {
-            for (int row = -radiusY; row <= radiusY; row++)
-            {
-                float normalized = radiusY == 0 ? 0 : (float)row / radiusY;
-                int spread = Mathf.RoundToInt(radiusX * Mathf.Sqrt(1 - normalized * normalized));
-                PaintRect(pixels, width, height, x - spread, y + row, spread * 2 + 1, 1, color);
-            }
-        }
-
-        private static void DrawFisher(float x, float y, float scale, bool fishing)
-        {
-            if (Event.current.type != EventType.Repaint) return;
-            Color boot = ColorHex(0x191F2A);
-            Color pants = ColorHex(0x354458);
-            Color coat = ColorHex(0xBB6C49);
-            Color skin = ColorHex(0xEEB98C);
-            Color hat = ColorHex(0xE1AC58);
-
-            Ellipse(x, y + 5 * scale, 116 * scale, 18 * scale, new Color(0.035f, 0.07f, 0.085f, 0.5f));
-            if (!fishing)
-            {
-                Ellipse(x - 63 * scale, y - 8 * scale, 37 * scale, 37 * scale, boot);
-                Ellipse(x + 69 * scale, y - 8 * scale, 37 * scale, 37 * scale, boot);
-                Ellipse(x - 63 * scale, y - 8 * scale, 14 * scale, 14 * scale, Muted);
-                Ellipse(x + 69 * scale, y - 8 * scale, 14 * scale, 14 * scale, Muted);
-                Fill(new Rect(x - 80 * scale, y - 42 * scale, 165 * scale, 25 * scale), ColorHex(0x2E776C), 10 * scale);
-                Line(new Vector2(x + 65 * scale, y - 25 * scale), new Vector2(x + 54 * scale, y - 83 * scale), Accent, 6 * scale);
-            }
-            Fill(new Rect(x - 25 * scale, y - 67 * scale, 45 * scale, 53 * scale), pants, 11 * scale);
-            Fill(new Rect(x - 29 * scale, y - 24 * scale, 24 * scale, 23 * scale), boot, 6 * scale);
-            Fill(new Rect(x + 6 * scale, y - 24 * scale, 24 * scale, 23 * scale), boot, 6 * scale);
-            Fill(new Rect(x - 33 * scale, y - 116 * scale, 64 * scale, 64 * scale), coat, 18 * scale);
-            Fill(new Rect(x - 25 * scale, y - 113 * scale, 14 * scale, 55 * scale), ColorHex(0x77483B), 5 * scale);
-            Line(new Vector2(x + 18 * scale, y - 101 * scale), new Vector2(x + 49 * scale, y - 83 * scale), coat, 15 * scale);
-            Ellipse(x + 52 * scale, y - 83 * scale, 17 * scale, 17 * scale, skin);
-            Ellipse(x + 6 * scale, y - 138 * scale, 43 * scale, 48 * scale, skin);
-            Ellipse(x + 20 * scale, y - 140 * scale, 4 * scale, 6 * scale, boot);
-            Ellipse(x - 2 * scale, y - 162 * scale, 49 * scale, 30 * scale, hat);
-            Fill(new Rect(x - 36 * scale, y - 160 * scale, 72 * scale, 8 * scale), ColorHex(0x8B5B3D), 4 * scale);
+            Texture preview = world.Preview(index);
+            if (preview != null) GUI.DrawTexture(rect, preview, ScaleMode.ScaleAndCrop);
+            else Fill(rect, PanelLight);
         }
 
         private static readonly int[] FishColors = { 0x52BBD1, 0xDC9288, 0xE0B75E, 0x62C6A8, 0xA3B5E2, 0xDA9BC9 };

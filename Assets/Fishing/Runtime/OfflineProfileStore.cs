@@ -18,6 +18,7 @@ namespace VanCan
     public sealed class OfflineProfileStore
     {
         public const int CurrentSchema = 1;
+        private const int LegacyRodSlots = 6;
         private readonly AtomicSaveFile file;
         private string profileId;
 
@@ -64,6 +65,13 @@ namespace VanCan
 
             var profile = JsonUtility.FromJson<OfflineProfile>(content);
             Validate(profile);
+            if (profile.Player.OwnedRods.Length == LegacyRodSlots)
+                Array.Resize(ref profile.Player.OwnedRods, FishingRules.Rods.Length);
+
+            // JsonUtility can write a null nested object as a default-valued checkpoint.
+            if (profile.Round != null && profile.Round.Version == 0 && string.IsNullOrEmpty(profile.Round.SessionId))
+                profile.Round = null;
+
             if (profile.Round != null)
             {
                 FishingRound round = FishingRound.Restore(profile.Player, profile.Round);
@@ -95,7 +103,8 @@ namespace VanCan
                 player.Coins < 0 || player.TotalKg < 0 || player.TotalEarned < 0 ||
                 player.Inventory == null || player.Inventory.Length != FishingRules.Fish.Length ||
                 Array.Exists(player.Inventory, count => count < 0) ||
-                player.OwnedRods == null || player.OwnedRods.Length != FishingRules.Rods.Length ||
+                player.OwnedRods == null ||
+                (player.OwnedRods.Length != FishingRules.Rods.Length && player.OwnedRods.Length != LegacyRodSlots) ||
                 player.RodIndex < 0 || player.RodIndex >= player.OwnedRods.Length ||
                 !player.OwnedRods[0] || !player.OwnedRods[player.RodIndex] ||
                 player.CharacterLevel < 1 || player.CharacterLevel > FishingRules.MaxCharacterLevel)
