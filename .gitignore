@@ -30,3 +30,13 @@
 !.env.example
 *.keystore
 *.jks
+
+# NestJS local dependencies and build output
+/server/node_modules/
+/server/dist/
+/node_modules/
+/web/node_modules/
+/web/dist/
+/web/public/assets/
+/.netlify/
+/.vercel/

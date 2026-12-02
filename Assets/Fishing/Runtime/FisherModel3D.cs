@@ -84,7 +84,7 @@ namespace VanCan
             scarf?.Release();
         }
 
-        public void Pose(float time, bool fishing, bool cast, bool pull)
+        public void Pose(float time, bool fishing, bool cast, bool pull, bool walking = false)
         {
             if (driving)
             {
@@ -134,8 +134,9 @@ namespace VanCan
             SetLimb(leftArm, leftElbow, leftWrist, 0.219f, 0.219f);
 
             float stance = fishing ? 1 : 0;
-            SetLeg(rightLeg, 1, shift, stance);
-            SetLeg(leftLeg, -1, shift, stance);
+            float gait = walking ? Mathf.Sin(time * 11f) : shift;
+            SetLeg(rightLeg, 1, gait, stance, walking);
+            SetLeg(leftLeg, -1, gait, stance, walking);
 
             if (rod.gameObject.activeSelf != fishing)
                 rod.gameObject.SetActive(fishing);
@@ -539,10 +540,16 @@ namespace VanCan
             return Vector3.Lerp(shoulder, wrist, 0.5f) + outward * offset;
         }
 
-        private static void SetLeg(Limb leg, int side, float shift, float stance)
+        private static void SetLeg(Limb leg, int side, float shift, float stance, bool walking)
         {
             Vector3 ankle = new Vector3(side * (0.118f + 0.025f * stance), 0.126f, side * (0.031f + 0.06f * stance));
             Vector3 knee = new Vector3(side * 0.119f, 0.418f - side * shift * 0.011f, 0.026f + stance * 0.044f);
+            if (walking)
+            {
+                float stride = shift * side;
+                ankle += new Vector3(0, Mathf.Max(0, stride) * .10f, stride * .17f);
+                knee.z += stride * .085f;
+            }
             SetLimb(leg, knee, ankle, 0.319f, 0.297f);
             leg.End.localRotation = Quaternion.Euler(0, side * (7 + stance * 9), 0);
         }

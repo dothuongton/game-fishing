@@ -6,6 +6,7 @@ import time
 
 ROOM_CAPACITY = 5
 rooms = [{} for _ in range(6)]
+lobby = {}
 
 
 def send(writer, **message):
@@ -41,13 +42,14 @@ async def connect(reader, writer):
             kind = message.get("kind")
             if slot is None:
                 map_id = message.get("map")
-                if kind != "join" or type(map_id) is not int or not 0 <= map_id < len(rooms):
+                if kind != "join" or type(map_id) is not int or not -1 <= map_id < len(rooms):
                     break
-                room = rooms[map_id]
+                room = lobby if map_id == -1 else rooms[map_id]
+                capacity = 40 if map_id == -1 else ROOM_CAPACITY
                 occupied = {peer["slot"] for peer in room.values()}
-                slot = next((index for index in range(ROOM_CAPACITY) if index not in occupied), None)
+                slot = next((index for index in range(capacity) if index not in occupied), None)
                 if slot is None:
-                    send(writer, kind="error", text="Hồ đã đủ chỗ.")
+                    send(writer, kind="error", text="Phòng đã đủ chỗ.")
                     await writer.drain()
                     break
                 room[writer] = {"slot": slot, "state": 0}
@@ -61,9 +63,15 @@ async def connect(reader, writer):
                     broadcast(room, kind="chat", slot=slot, text=chat)
             elif kind == "state":
                 state = message.get("state")
-                if type(state) is int and 0 <= state <= 3 and room[writer]["state"] != state:
-                    room[writer]["state"] = state
-                    presence(room)
+                if room is not lobby and type(state) is int and 0 <= state <= 3:
+                    peer = {"slot": slot, "state": state}
+                    bank, depth = message.get("bank"), message.get("depth")
+                    if (message.get("positioned") is True and type(bank) is int and 66 <= bank <= 195
+                            and type(depth) is int and -450 <= depth <= 1000):
+                        peer.update(positioned=True, bank=bank, depth=depth)
+                    if peer != room[writer]:
+                        room[writer] = peer
+                        presence(room)
             await writer.drain()
     except (ValueError, OSError, asyncio.TimeoutError):
         pass

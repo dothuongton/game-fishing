@@ -370,6 +370,7 @@ namespace VanCan
             if (Input.GetKeyDown(KeyCode.Escape)) Back();
 
             UpdateLake();
+            UpdateShoreMovement();
             if (view != View.Fishing || round == null || round.IsFinished || resumeRequired) return;
             if (!Input.GetMouseButton(0)) holding = false;
             if (!Input.GetKey(KeyCode.Space)) keyboardHolding = false;
@@ -448,6 +449,7 @@ namespace VanCan
             SavePlayer(() =>
             {
                 if (round.Phase == RoundPhase.Won) Play(success);
+                lakePanel = false;
                 view = View.Result;
             }, "Chưa lưu được kết quả");
         }
@@ -496,9 +498,12 @@ namespace VanCan
             bool inWater = view == View.Fishing && round != null && !round.IsFinished;
             int displayedCatch = view == View.Result && round != null && round.Phase == RoundPhase.Won
                 ? round.FishIndex : -1;
-            world.Tick(stage, mapIndex, inWater, inWater && round.Phase == RoundPhase.Strike,
-                inWater && !InModal && (holding || keyboardHolding), farCast,
-                inWater ? (float)round.Distance : 0, options.ReducedMotion, displayedCatch, lakeSlot, lakePeers);
+            bool fighting = inWater && round.Phase == RoundPhase.Fight;
+            world.Tick(stage, mapIndex, inWater, inWater && round.Phase == RoundPhase.Strike, fighting,
+                fighting && round.FishSurging, fighting ? round.RequiredDirection : 0,
+                fighting ? round.FishIndex : -1, fighting ? (float)round.Tension : 0,
+                inWater && !InModal && !lakePanel && (holding || keyboardHolding), farCast,
+                inWater ? (float)round.Distance : 0, options.ReducedMotion, displayedCatch, lakeSlot, lakePeers, shorePosition, shoreMotion);
             if ((view == View.Maps || view == View.FishDetail) && Time.frameCount % 4 == 0)
                 world.BuildNextPreview();
             else if (view == View.Lobby && !InModal && Time.frameCount % 48 == 0)
@@ -618,6 +623,14 @@ namespace VanCan
         {
             float left = 48 - lobbyGutter;
             float right = 1552 + lobbyGutter;
+            if (lakePanel)
+            {
+                if (Action(new Rect(1256, 117, 263, 52), "Đóng chat", PanelLight)) lakePanel = false;
+                DrawLakePanel();
+                return;
+            }
+            if (Action(new Rect(right - 263, 117, 263, 52), "Tin nhắn", PanelLight))
+                lakePanel = true;
             if (Event.current.type == EventType.Repaint)
                 GUI.DrawTexture(new Rect(-lobbyGutter - 48, 0, 650, Height), lobbyShade);
 
@@ -873,37 +886,40 @@ namespace VanCan
 
             if (round == null)
             {
+                DrawShoreJoystick();
                 DrawCastMeter();
                 return;
             }
 
-            Frame(new Rect(48, 700, 1504, 132), 22, new Color(.023f, .069f, .092f, .93f));
             bool fight = round.Phase == RoundPhase.Fight;
             bool striking = round.Phase == RoundPhase.Strike;
 
             if (fight)
             {
+                Frame(new Rect(437, 698, 570, 122), 20, Panel);
                 Color tensionColor = round.Tension >= 80 ? Red : round.Tension >= 60 ? Gold : Accent;
-                Gauge(new Rect(78, 715, 275, 96), "Độ căng", (float)round.Tension / 100f, tensionColor,
-                    round.Tension >= 80 ? "Nguy hiểm" : $"{Mathf.RoundToInt((float)round.Tension)}%");
-                Gauge(new Rect(380, 715, 230, 96), "Khoảng cách", (float)round.Distance / 100f,
-                    Accent, $"{Mathf.CeilToInt((float)round.Distance)} m");
+                Gauge(new Rect(454, 708, 240, 96), "Độ căng", (float)round.Tension / 100f, tensionColor,
+                    $"{Mathf.RoundToInt((float)round.Tension)}%");
+                double meters = System.Math.Ceiling(round.Distance * 10) / 10;
+                Gauge(new Rect(727, 708, 254, 96), "Cách bờ", (float)(round.Distance / round.MaxCastDistance), Accent,
+                    $"{meters.ToString("0.0", Vietnamese)} m");
                 int direction = round.RequiredDirection;
-                if (Action(new Rect(640, 731, 140, 65), "← Trái", direction < 0 ? Gold : PanelLight, direction != 0))
+                if (RoundAction(new Rect(104, 693, 116, 116), "← Trái", direction < 0 ? Gold : PanelLight, direction != 0))
                     PullSide(-1);
-                if (Action(new Rect(792, 731, 140, 65), "Phải →", direction > 0 ? Gold : PanelLight, direction != 0))
+                if (RoundAction(new Rect(241, 693, 116, 116), "Phải →", direction > 0 ? Gold : PanelLight, direction != 0))
                     PullSide(1);
-                HoldAction(new Rect(1145, 731, 373, 71), "Giữ kéo dây");
+                HoldRoundAction(MainFishingAction, "Kéo dây");
                 DrawFightStatus();
             }
             else
             {
-                Text(new Rect(79, 712, 830, 47), striking ? "Cá cắn câu!" : "Chờ cá cắn", heading, striking ? Gold : White);
-                Text(new Rect(80, 763, 940, 39), striking
-                    ? "Giật cần ngay khi phao chìm"
-                    : "Quan sát phao trên mặt nước", body, Muted);
-                if (Action(new Rect(1188, 731, 330, 65), striking ? "Giật cần" : "Chờ cá cắn", striking ? Gold : PanelLight, striking))
-                    Strike();
+                Frame(new Rect(444, 730, 650, 75), 18, Panel);
+                Text(new Rect(456, 735, 626, 64), striking ? "Cá cắn câu!" : "Chờ cá cắn", center, striking ? Gold : White);
+                if (RoundAction(MainFishingAction, striking ? "Giật cần" : "Thu cần", striking ? Gold : Accent))
+                {
+                    if (striking) Strike();
+                    else abandonDialog = true;
+                }
             }
 
             if (abandonDialog && pendingSave == null && !resumeRequired)
@@ -1093,7 +1109,8 @@ namespace VanCan
             if (sellAllDialog || sellIndex >= 0) { CloseSale(); return; }
             if (GearConfirmationOpen) { CloseGearConfirmation(); return; }
             if (abandonDialog) { abandonDialog = false; return; }
-            if (lakePanel && view == View.Fishing) { lakePanel = false; return; }
+            if (lakePanel) { lakePanel = false; return; }
+            if (view == View.Fishing && aimingCast) { aimingCast = false; return; }
             switch (view)
             {
                 case View.Lobby: return;
@@ -1114,7 +1131,11 @@ namespace VanCan
 
         private void Go(View destination)
         {
-            if (destination != View.Fishing) lakePanel = false;
+            if (destination != view) lakePanel = false;
+            if (destination == View.Prepare || destination == View.Lobby) shorePosition = new Vector2(.95f, 1);
+            aimingCast = false;
+            shoreMotion = Vector2.zero;
+            joystickFinger = NoJoystick;
             if (destination != View.Fishing && destination != View.Result) LeaveLake();
             view = destination;
             castClock = Time.unscaledTime;
@@ -1223,24 +1244,6 @@ namespace VanCan
             return true;
         }
 
-        private void HoldAction(Rect rect, string caption)
-        {
-            Event evt = Event.current;
-            if (!InModal && evt.type == EventType.MouseDown && evt.button == 0 && rect.Contains(evt.mousePosition))
-            {
-                holding = true;
-                evt.Use();
-            }
-            if (evt.type == EventType.MouseUp && evt.button == 0 && holding)
-            {
-                holding = false;
-                evt.Use();
-            }
-            bool playing = holding || keyboardHolding;
-            Fill(rect, playing ? Gold : Accent, 15);
-            Text(rect, caption, buttonText, Ink);
-        }
-
         private static void Frame(Rect rect, float radius, Color color, Color? outline = null)
         {
             Fill(rect, outline ?? Border, radius);
@@ -1307,8 +1310,9 @@ namespace VanCan
 
         private static void DrawFish(float x, float y, float scale, Color color)
         {
-            Line(new Vector2(x - 28 * scale, y), new Vector2(x - 50 * scale, y - 18 * scale), color, 11 * scale);
-            Line(new Vector2(x - 28 * scale, y), new Vector2(x - 50 * scale, y + 18 * scale), color, 11 * scale);
+            float tail = x - 42 * scale;
+            Ellipse(tail, y - 8 * scale, 25 * scale, 16 * scale, color);
+            Ellipse(tail, y + 8 * scale, 25 * scale, 16 * scale, color);
             Ellipse(x, y, 74 * scale, 42 * scale, color);
             Ellipse(x + 3 * scale, y + 8 * scale, 53 * scale, 17 * scale, Color.Lerp(color, White, 0.26f));
             Ellipse(x + 19 * scale, y - 5 * scale, 8 * scale, 8 * scale, Ink);

@@ -43,7 +43,6 @@ namespace VanCan
         private void UpdateLakeFishers(int localSlot, LakeConnection.Peer[] peers, bool reducedMotion)
         {
             if (previousStage != Stage.Fishing || waterWorld == null) return;
-            shoreFisher.Root.localPosition = new Vector3(-3.25f, .28f, SeatDepth(localSlot));
             for (int slot = 0; slot < lakeFishers.Length; slot++)
             {
                 LakeConnection.Peer peer = localSlot < 0 || slot == localSlot
@@ -58,10 +57,12 @@ namespace VanCan
                 if (fisher == null)
                 {
                     fisher = lakeFishers[slot] = FisherModel3D.Create(waterWorld);
-                    fisher.Root.localPosition = new Vector3(-3.25f, .28f, SeatDepth(slot));
                     fisher.Root.localRotation = Quaternion.Euler(0, 90, 0);
                 }
 
+                Vector2 position = peer.positioned ? new Vector2(peer.bank / 100f, peer.depth / 100f)
+                    : new Vector2(.95f, SeatDepth(slot));
+                fisher.Root.localPosition = FishingScenery3D.ShorePosition(position, displayedMap);
                 fisher.Root.gameObject.SetActive(true);
                 fisher.Pose(reducedMotion ? 0 : Time.unscaledTime, true, false, peer.state >= 2);
             }
@@ -81,6 +82,7 @@ namespace VanCan
         private FishDisplay3D catchDisplay;
         private Transform bobber;
         private LineRenderer line;
+        private LineRenderer wake;
         private Stage? previousStage;
         private int displayedMap = -1;
         private int nextPreview;
@@ -124,8 +126,8 @@ namespace VanCan
             return map >= 0 && map < previews.Length ? previews[map] : null;
         }
 
-        internal void Tick(Stage stage, int map, bool hadCast, bool striking, bool pulling, bool far,
-            float distance, bool reducedMotion, int caughtFishIndex, int lakeSlot, LakeConnection.Peer[] lakePeers)
+        internal void Tick(Stage stage, int map, bool hadCast, bool striking, bool fighting, bool surging, int directionHint, int hookedFish, float tension, bool pulling, bool far,
+            float distance, bool reducedMotion, int caughtFishIndex, int lakeSlot, LakeConnection.Peer[] lakePeers, Vector2 shorePosition, Vector2 shoreMotion)
         {
             bool stageChanged = previousStage != stage || (stage == Stage.Fishing && displayedMap != map);
             if (stageChanged)
@@ -137,8 +139,7 @@ namespace VanCan
 
             float clock = reducedMotion ? 0 : Time.unscaledTime;
             Shader.SetGlobalFloat("_VanCanMotionTime", clock);
-            if (caughtFishIndex >= 0 && catchDisplay == null) catchDisplay = new FishDisplay3D(owner);
-            catchDisplay?.Show(camera, caughtFishIndex, clock);
+            if ((caughtFishIndex >= 0 || hookedFish >= 0) && catchDisplay == null) catchDisplay = new FishDisplay3D(owner);
             switch (stage)
             {
                 case Stage.Lobby:
@@ -151,10 +152,20 @@ namespace VanCan
                     profileFisher.Pose(clock, false, false, false);
                     break;
                 case Stage.Fishing:
+                    shoreFisher.Root.localPosition = FishingScenery3D.ShorePosition(shorePosition, map);
+                    var walking = shoreMotion.sqrMagnitude > .000001f;
+                    var direction = new Vector3(-shoreMotion.x, 0, shoreMotion.y);
+                    shoreFisher.Root.localRotation = walking ? Quaternion.LookRotation(direction) : Quaternion.Euler(0, 90, 0);
+                    Vector3 follow = Vector3.forward * (shorePosition.y - 1);
+                    SetCamera(camera, new Vector3(.67f, 2.90f, -6.50f) + follow,
+                        new Vector3(.95f, 1.00f, 2.55f) + follow, 49f);
                     UpdateLakeFishers(lakeSlot, lakePeers, reducedMotion);
-                    UpdateFishing(clock, hadCast, striking, pulling, far, distance, reducedMotion);
+                    UpdateFishing(clock, hadCast, striking, fighting, surging, directionHint, tension, pulling, far, distance, reducedMotion, walking);
                     break;
             }
+            if (hookedFish >= 0 && wake != null && wake.enabled)
+                catchDisplay.ShowStruggling(hookedFish, bobber.position, clock, surging);
+            else catchDisplay?.Show(camera, caughtFishIndex, clock);
         }
 
         internal void BuildNextPreview()
@@ -279,6 +290,13 @@ namespace VanCan
                         line.endColor = new Color(.98f, .92f, .71f, .8f);
                         line.shadowCastingMode = ShadowCastingMode.Off;
                         line.receiveShadows = false;
+                        wake = new GameObject("Fish wake").AddComponent<LineRenderer>();
+                        wake.transform.SetParent(waterWorld, false);
+                        wake.loop = true;
+                        wake.positionCount = 28;
+                        wake.sharedMaterial = lineMaterial;
+                        wake.shadowCastingMode = ShadowCastingMode.Off;
+                        wake.receiveShadows = false;
                         displayedMap = map;
                     }
                     waterWorld.gameObject.SetActive(true);
@@ -287,28 +305,48 @@ namespace VanCan
             }
         }
 
-        private void UpdateFishing(float clock, bool hadCast, bool striking, bool pulling, bool far, float distance, bool reducedMotion)
+        private void UpdateFishing(float clock, bool hadCast, bool striking, bool fighting, bool surging, int directionHint, float tension, bool pulling, bool far, float distance, bool reducedMotion, bool walking)
         {
             if (hadCast && !previousCast) castAt = Time.unscaledTime;
             previousCast = hadCast;
             float castProgress = reducedMotion ? 1 : Mathf.Clamp01((Time.unscaledTime - castAt) / .40f);
-            shoreFisher.Pose(clock, true, hadCast && castProgress < 1, pulling || striking);
+            shoreFisher.Pose(clock, !walking, hadCast && castProgress < 1, pulling || striking || surging, walking && !reducedMotion);
             bobber.gameObject.SetActive(hadCast);
             line.enabled = hadCast;
+            bool danger = tension >= 80;
+            line.startColor = danger ? Hue(0xFF5544) : new Color(.82f, .88f, .81f, .95f);
+            line.endColor = danger ? Hue(0xFF7B56) : new Color(.98f, .92f, .71f, .8f);
+            line.widthMultiplier = danger ? 1.5f : 1;
+            wake.enabled = hadCast && (striking || fighting) && castProgress >= 1;
             if (!hadCast) return;
 
-            float drift = reducedMotion ? 0 : Mathf.Sin(clock * (striking ? 8 : 2.1f));
+            float drift = reducedMotion ? 0 : Mathf.Sin(clock * (surging ? 14 : striking || fighting ? 8 : 2.1f));
+            float sweep = fighting ? (surging ? .48f : .22f) : .08f;
             Vector3 target = new Vector3(Mathf.Lerp(-1.15f, far ? 7.4f : 5.55f, Mathf.Clamp01(distance / 88f)),
-                .08f + drift * (striking ? .11f : .022f), shoreFisher.Root.localPosition.z + .58f + drift * .08f);
+                .08f + drift * (surging ? .13f : striking || fighting ? .09f : .022f),
+                shoreFisher.Root.localPosition.z + .58f + directionHint * .32f + drift * sweep);
             Vector3 source = shoreFisher.RodTip.position;
             Vector3 animated = Vector3.Lerp(source, target, castProgress);
             animated.y += Mathf.Sin(castProgress * Mathf.PI) * .57f;
             bobber.position = animated;
+            if (wake.enabled)
+            {
+                float expansion = reducedMotion ? .45f : Mathf.Repeat(clock * (surging ? 2.5f : 1.6f), 1);
+                float radius = .16f + expansion * (surging ? .74f : .42f);
+                wake.widthMultiplier = surging ? .042f : .026f;
+                wake.startColor = wake.endColor = new Color(.77f, .97f, .94f, 1 - expansion * .84f);
+                for (int point = 0; point < wake.positionCount; point++)
+                {
+                    float angle = point * (2 * Mathf.PI / wake.positionCount);
+                    wake.SetPosition(point, new Vector3(animated.x + Mathf.Cos(angle) * radius,
+                        .032f, animated.z + Mathf.Sin(angle) * radius * .7f));
+                }
+            }
             for (int point = 0; point < line.positionCount; point++)
             {
                 float t = point / (line.positionCount - 1f);
                 Vector3 position = Vector3.Lerp(source, animated + Vector3.up * .13f, t);
-                position.y -= (pulling ? .08f : .23f) * Mathf.Sin(t * Mathf.PI);
+                position.y -= (pulling || surging ? .05f : .23f) * Mathf.Sin(t * Mathf.PI);
                 line.SetPosition(point, position);
             }
         }

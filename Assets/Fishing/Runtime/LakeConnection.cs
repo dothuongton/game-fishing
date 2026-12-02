@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,6 +20,9 @@ namespace VanCan
             public int slot = 0;
             public int map;
             public int state = 0;
+            public bool positioned = false;
+            public int bank = 0;
+            public int depth = 0;
             public Peer[] peers = null;
         }
 
@@ -27,8 +31,12 @@ namespace VanCan
         {
             public int slot = 0;
             public int state = 0;
+            public bool positioned = false;
+            public int bank = 0;
+            public int depth = 0;
         }
 
+        private readonly CancellationTokenSource stop = new CancellationTokenSource();
         private readonly TcpClient client = new TcpClient();
         private readonly BlockingCollection<string> outgoing = new BlockingCollection<string>(32);
         internal readonly ConcurrentQueue<string> Incoming = new ConcurrentQueue<string>();
@@ -38,12 +46,85 @@ namespace VanCan
         internal LakeConnection(string host, int port, int map)
         {
             Send(new Message { kind = "join", map = map });
-            Task.Run(() => Run(host, port));
+            if (Uri.TryCreate(host, UriKind.Absolute, out Uri endpoint) && endpoint.Scheme == "wss")
+                Task.Run(() => RunWebSocket(endpoint));
+            else
+                Task.Run(() => Run(host, port));
         }
 
         internal void Send(Message message)
         {
             if (!closed) outgoing.TryAdd(JsonUtility.ToJson(message));
+        }
+
+        private async Task RunWebSocket(Uri endpoint)
+        {
+            using (var socket = new ClientWebSocket())
+            {
+                try
+                {
+                    using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token))
+                    {
+                        timeout.CancelAfter(TimeSpan.FromSeconds(12));
+                        await socket.ConnectAsync(endpoint, timeout.Token);
+                    }
+
+                    Task writer = Task.Run(() => WriteWebSocket(socket));
+                    try
+                    {
+                        var bytes = new byte[8192];
+                        while (!closed)
+                        {
+                            int length = 0;
+                            WebSocketReceiveResult result;
+                            do
+                            {
+                                result = await socket.ReceiveAsync(new ArraySegment<byte>(bytes, length, bytes.Length - length), stop.Token);
+                                if (result.MessageType != WebSocketMessageType.Text) return;
+                                length += result.Count;
+                                if (length == bytes.Length && !result.EndOfMessage) return;
+                            }
+                            while (!result.EndOfMessage);
+
+                            if (Incoming.Count >= 128) return;
+                            Incoming.Enqueue(Encoding.UTF8.GetString(bytes, 0, length));
+                        }
+                    }
+                    finally
+                    {
+                        Dispose();
+                        await writer;
+                    }
+                }
+                catch (Exception error) when (error is WebSocketException || error is IOException ||
+                    error is OperationCanceledException || error is InvalidOperationException ||
+                    error is System.Net.Http.HttpRequestException || error is NotSupportedException)
+                {
+                    // The game surfaces disconnection on the main thread.
+                }
+                finally
+                {
+                    Dispose();
+                }
+            }
+        }
+
+        private async Task WriteWebSocket(ClientWebSocket socket)
+        {
+            try
+            {
+                while (!closed)
+                {
+                    if (!outgoing.TryTake(out string message, 5000, stop.Token))
+                        message = "{\"kind\":\"ping\"}";
+                    var bytes = new ArraySegment<byte>(Encoding.UTF8.GetBytes(message));
+                    await socket.SendAsync(bytes, WebSocketMessageType.Text, true, stop.Token);
+                }
+            }
+            finally
+            {
+                Dispose();
+            }
         }
 
         private async Task Run(string host, int port)
@@ -102,6 +183,7 @@ namespace VanCan
         public void Dispose()
         {
             closed = true;
+            stop.Cancel();
             client.Close();
         }
     }

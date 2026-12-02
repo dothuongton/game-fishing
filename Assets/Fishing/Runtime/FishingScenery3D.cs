@@ -213,6 +213,19 @@ namespace VanCan
                 0.12f * Mathf.Sin(z * 0.95f);
         }
 
+        internal static Vector3 ShorePosition(Vector2 position, int mapIndex)
+        {
+            int section = Mathf.FloorToInt(position.y);
+            float edge = Mathf.Lerp(BankEdge(section, mapIndex), BankEdge(section + 1, mapIndex), position.y - section);
+            float x = edge - position.x;
+            bool onDock = position.y >= .065f && position.y <= 2.11f && x >= -4.43f;
+            float height = position.x <= 1.08f
+                ? Mathf.Lerp(.225f, .25f, (position.x - .56f) / .52f)
+                : Mathf.Lerp(.25f, .42f + .1f * Mathf.Sin(position.y * .55f),
+                    (position.x - 1.08f) / (14 + edge - 1.08f));
+            return new Vector3(x, onDock ? .28f : height, position.y);
+        }
+
         private static void AddShore(Geometry geometry, int mapIndex)
         {
             for (int section = -13; section < 26; section++)

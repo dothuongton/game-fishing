@@ -312,6 +312,11 @@ namespace VanCan
             return true;
         }
 
+        // The gold band occupies the middle 7% of the timing meter.
+        public const double PerfectCastHalfWidth = .035;
+
+        public static bool IsPerfectCast(double timing) => timing >= .5 - PerfectCastHalfWidth && timing <= .5 + PerfectCastHalfWidth;
+
         public static int CastDistance(PlayerState player, int mapIndex, bool far, double timing)
         {
             FishingMap map = Maps[mapIndex];
@@ -322,13 +327,13 @@ namespace VanCan
             return 6 + (int)Math.Round((maximum - 6) * accuracy);
         }
 
-        public static FishingRound Start(PlayerState player, int mapIndex, bool far, Random random, int castMeters = 0)
+        public static FishingRound Start(PlayerState player, int mapIndex, bool far, Random random, int castMeters = 0, bool perfectCast = false)
         {
             if (random == null || !CanCast(player, mapIndex, far))
                 return null;
 
             bool tutorial = mapIndex == 0 && !far && !player.TutorialStarted;
-            int fishIndex = mapIndex * FishPerMap + (tutorial ? 0 : DrawFishOffset(far, random));
+            int fishIndex = mapIndex * FishPerMap + (tutorial ? 0 : DrawFishOffset(far, castMeters > 0 && perfectCast, random));
             double waitingTime = tutorial ? 2.5 : 2 + random.NextDouble() * 3;
             var round = new FishingRound(player, mapIndex, fishIndex, far, waitingTime, tutorial, random, castMeters);
 
@@ -342,13 +347,13 @@ namespace VanCan
             return round;
         }
 
-        private static int DrawFishOffset(bool far, Random random)
+        private static int DrawFishOffset(bool far, bool perfect, Random random)
         {
             int draw = random.Next(100);
             if (far)
-                return draw < 30 ? 1 : draw < 75 ? 2 : 3;
+                return draw < (perfect ? 15 : 30) ? 1 : draw < (perfect ? 45 : 75) ? 2 : 3;
 
-            return draw < 50 ? 0 : draw < 85 ? 1 : 2;
+            return draw < (perfect ? 25 : 50) ? 0 : draw < (perfect ? 55 : 85) ? 1 : 2;
         }
 
         public static bool BuyOrEquipRod(PlayerState player, int rodIndex)
@@ -517,6 +522,7 @@ namespace VanCan
         public int PhaseTicks;
         public int Tension;
         public int Distance;
+        public int CastDistance;
         public int Health;
         public int TicksAtMaximumTension;
         public bool SkillQueued;
@@ -557,6 +563,7 @@ namespace VanCan
         private int phaseTicks;
         private int tension;
         private int distance;
+        private readonly int castDistance;
         private int health;
         private int ticksAtMaximumTension;
         private bool skillQueued;
@@ -572,13 +579,14 @@ namespace VanCan
         public int RequiredDirection => timedCast && Phase == RoundPhase.Fight && turnsCompleted < 3 &&
             phaseTicks >= 35 && phaseTicks % 60 < 48 && lastTurnWindow != phaseTicks / 60
             ? ((phaseTicks / 60 + FishIndex) % 2 == 0 ? -1 : 1) : 0;
-        public double PullStrength => pull;
+        public bool FishSurging => Phase == RoundPhase.Fight && calmTicks == 0 &&
+            (RequiredDirection != 0 || phaseTicks % 80 >= 60);
         public int FishStrength
         {
             get
             {
                 int force = Phase == RoundPhase.Fight ? EffectiveForce() : Fish.Force;
-                return calmTicks > 0 ? Math.Max(1, force / 2) : force;
+                return calmTicks > 0 ? Math.Max(1, force / 2) : force + (timedCast && FishSurging ? 4 : 0);
             }
         }
 
@@ -622,7 +630,9 @@ namespace VanCan
 
         private void ReduceHealth(int damage)
         {
-            health = Math.Max(timedCast && turnsCompleted < 3 ? Scale : 0, health - damage);
+            health = Math.Max(0, health - damage);
+            if (timedCast)
+                distance = (int)(((long)castDistance * health + Fish.Hp * Scale - 1) / (Fish.Hp * Scale));
         }
 
         public RoundPhase Phase { get; private set; }
@@ -632,7 +642,8 @@ namespace VanCan
         public int MapIndex { get; }
         public int FishIndex { get; }
         public double Tension => tension / (double)Scale;
-        public double Distance => distance / (double)Scale;
+        public double Distance => (Phase == RoundPhase.Fight && !timedCast ? Math.Max(1, distance) : distance) / (double)Scale;
+        public double MaxCastDistance => castDistance / (double)Scale;
         public double Health => health / (double)Scale;
         public string Reason { get; private set; } = "";
         public int XpGained { get; private set; }
@@ -685,6 +696,7 @@ namespace VanCan
             tension = 20 * Scale;
             timedCast = castMeters > 0;
             distance = (timedCast ? Math.Min(85, castMeters) : map.StartingDistance + (far ? 12 : 0)) * Scale;
+            castDistance = distance;
             health = Fish.Hp * Scale;
         }
 
@@ -717,6 +729,8 @@ namespace VanCan
             skillQueued = saved.SkillQueued;
             skillUsed = saved.SkillUsed;
             timedCast = saved.TimedCast;
+            castDistance = saved.CastDistance > 0 ? saved.CastDistance : LegacyCastDistance(saved);
+            if (timedCast && Phase == RoundPhase.Fight) ReduceHealth(0);
             turnsCompleted = saved.TurnsCompleted;
             lastTurnWindow = timedCast ? saved.LastTurnWindow : -1;
             usedSkills = saved.UsedSkills;
@@ -724,6 +738,15 @@ namespace VanCan
             Critical = saved.Critical;
             Reason = saved.Reason;
             XpGained = saved.XpGained;
+        }
+
+        private int LegacyCastDistance(FishingRoundCheckpoint saved)
+        {
+            if (timedCast && saved.Phase == RoundPhase.Fight && health > 0)
+                return (int)Math.Min(Limit, Math.Max(6 * Scale, (long)Math.Max(1, distance) * Fish.Hp * Scale / health));
+
+            return saved.Distance > 0 ? saved.Distance :
+                (FishingRules.Maps[MapIndex].StartingDistance + (FarCast ? 12 : 0)) * Scale;
         }
 
         public FishingRoundCheckpoint CreateCheckpoint()
@@ -755,6 +778,7 @@ namespace VanCan
                 PhaseTicks = phaseTicks,
                 Tension = tension,
                 Distance = distance,
+                CastDistance = castDistance,
                 Health = health,
                 TicksAtMaximumTension = ticksAtMaximumTension,
                 SkillQueued = skillQueued,
@@ -806,6 +830,7 @@ namespace VanCan
                 saved.PhaseTicks < 0 || saved.PhaseTicks > saved.LifetimeTicks ||
                 !(saved.Remainder >= 0 && saved.Remainder < SecondsPerTick) ||
                 saved.Tension < 0 || saved.Tension > Limit || saved.Distance < 0 || saved.Distance > Limit ||
+                saved.CastDistance < 0 || saved.CastDistance > Limit ||
                 saved.TurnsCompleted < 0 || saved.TurnsCompleted > 3 ||
                 saved.LastTurnWindow < -1 || saved.LastTurnWindow > FightTicks / 60 ||
                 saved.UsedSkills < 0 || saved.UsedSkills > 7 || saved.CalmTicks < 0 || saved.CalmTicks > 60 ||
@@ -923,16 +948,22 @@ namespace VanCan
 
             if (hold)
             {
-                int distancePerSecond = Math.Max(2000, 9000 + 60 * pull - 600 * force);
                 int damagePercent = Critical ? rodCriticalPercent : 100;
                 int healthPerSecond = rodDamage * 2 * damagePercent;
 
-                distance = Math.Max(0, distance - distancePerSecond / TicksPerSecond);
+                if (!timedCast)
+                {
+                    int distancePerSecond = Math.Max(2000, 9000 + 60 * pull - 600 * force);
+                    distance = Math.Max(0, distance - distancePerSecond / TicksPerSecond);
+                }
                 int damage = healthPerSecond / TicksPerSecond;
                 if (timedCast)
                 {
                     int leverage = Math.Max(65, Math.Min(135, 100 + pull / 3 - force * 3));
-                    damage = (int)((long)damage * leverage / 100);
+                    int travel = 100 + castDistance / Scale;
+                    damage = (int)((long)damage * leverage * 100 / (100 * travel));
+                    // During a lunge, steady reeling still works, but a counter-pull is more effective.
+                    if (RequiredDirection != 0) damage /= 2;
                 }
                 ReduceHealth(damage);
                 tension = Math.Min(Limit, tension + (12 + force) * Scale / TicksPerSecond);
@@ -940,7 +971,7 @@ namespace VanCan
             else
             {
                 tension = Math.Max(0, tension - 30 * Scale / TicksPerSecond);
-                if (health > 0)
+                if (!timedCast && health > 0)
                     distance = Math.Min(Limit, distance + 2 * Scale / TicksPerSecond);
             }
 

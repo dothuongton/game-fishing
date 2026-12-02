@@ -42,12 +42,29 @@ namespace VanCan
             Root.gameObject.SetActive(fishIndex >= 0);
             if (fishIndex < 0) return;
 
-            Color paint = Hue(Scales[(fishIndex / 4) % Scales.Length]);
-            body.color = Color.Lerp(paint, Hue(0xFFD69A), (fishIndex % 4) * .075f);
-            fins.color = Color.Lerp(paint, Hue(0x9F3029), .36f);
+            Paint(fishIndex);
+            Root.localScale = Vector3.one;
             Vector3 position = camera.ViewportToWorldPoint(new Vector3(.775f, .59f, 4.5f));
             Root.SetPositionAndRotation(position + camera.transform.up * (Mathf.Sin(time * 1.8f) * .065f),
                 camera.transform.rotation * Quaternion.Euler(2, Mathf.Sin(time * 1.3f) * 22f, -12));
+        }
+
+        internal void ShowStruggling(int fishIndex, Vector3 floatPosition, float time, bool surging)
+        {
+            Root.gameObject.SetActive(true);
+            Paint(fishIndex);
+            Root.localScale = Vector3.one * .55f;
+            float roll = Mathf.Sin(time * (surging ? 18f : 8f));
+            Root.SetPositionAndRotation(
+                new Vector3(floatPosition.x + .48f, (surging ? .16f : .025f) + roll * .045f, floatPosition.z),
+                Quaternion.Euler(roll * (surging ? 29f : 9f), roll * (surging ? 25f : 12f), roll * 8f));
+        }
+
+        private void Paint(int fishIndex)
+        {
+            Color paint = Hue(Scales[(fishIndex / 4) % Scales.Length]);
+            body.color = Color.Lerp(paint, Hue(0xFFD69A), (fishIndex % 4) * .075f);
+            fins.color = Color.Lerp(paint, Hue(0x9F3029), .36f);
         }
 
         internal void Release()

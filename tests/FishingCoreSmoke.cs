@@ -15,6 +15,8 @@ internal static class FishingCoreSmoke
             CastAndCatch,
             LostRounds,
             TimedCastAndTechniques,
+            FightDistanceTracksStrength,
+            PerfectCastFavorsHeavierFish,
             DailyCheckIn,
             RestoreActiveRound,
             RestoreCompletedRounds,
@@ -77,6 +79,77 @@ internal static class FishingCoreSmoke
         Equal(RoundPhase.Won, round.Phase, "fish lands at zero strength");
         Equal(0d, round.Health, "strength depleted");
         Equal(0d, round.Distance, "fish moved to shore");
+    }
+
+    private static void FightDistanceTracksStrength()
+    {
+        var player = new PlayerState();
+        FishingRound round = FishingRules.Start(player, 0, false, new Random(3), 30);
+        round.Tick(2.5, false);
+        round.Strike();
+
+        for (int tick = 0; tick < 700 && !round.IsFinished; tick++)
+        {
+            double previousDistance = round.Distance;
+            bool hold = round.Tension < 70;
+            round.Tick(Step, hold);
+            if (round.IsFinished) break;
+
+            Require(round.Distance > 0, "an active fish cannot reach zero meters");
+            Require(Math.Abs(round.Distance - 30 * round.Health / round.Fish.Hp) < .0011,
+                "distance is proportional to remaining strength");
+            Require(hold ? round.Distance <= previousDistance : round.Distance == previousDistance,
+                "reeling advances the fish and releasing holds progress");
+        }
+
+        Equal(0, round.TurnsCompleted, "counter-pulls are optional");
+        Equal(RoundPhase.Won, round.Phase, "steady reeling can finish without a hidden minimum");
+        Equal(0d, round.Distance, "landing reaches zero distance");
+        Equal(0d, round.Health, "landing reaches zero strength");
+    }
+
+    private static void PerfectCastFavorsHeavierFish()
+    {
+        Require(FishingRules.IsPerfectCast(.465) && FishingRules.IsPerfectCast(.535), "gold edges count");
+        Require(!FishingRules.IsPerfectCast(.464) && !FishingRules.IsPerfectCast(.536), "outside gold is ordinary");
+        foreach (bool far in new[] { false, true })
+        {
+            int ordinary = 0;
+            int perfect = 0;
+            for (int draw = 0; draw < 100; draw++)
+            {
+                int heaviest = far ? 3 : 2;
+                if (CastWithDraw(draw, far, false) == heaviest) ordinary++;
+                if (CastWithDraw(draw, far, true) == heaviest) perfect++;
+                Equal(0, CastWithDraw(draw, false, true, true), "first cast remains a tutorial");
+            }
+
+            Equal(far ? 25 : 15, ordinary, "ordinary chance of heaviest eligible fish");
+            Equal(far ? 55 : 45, perfect, "perfect chance of heaviest eligible fish");
+        }
+    }
+
+    private static int CastWithDraw(int draw, bool far, bool perfect, bool tutorial = false)
+    {
+        var player = new PlayerState { TutorialStarted = !tutorial };
+        if (far)
+        {
+            player.OwnedRods[1] = true;
+            player.RodIndex = 1;
+        }
+        return FishingRules.Start(player, 0, far, new FixedDraw(draw), 30, perfect).FishIndex;
+    }
+
+    private sealed class FixedDraw : Random
+    {
+        private readonly int draw;
+
+        internal FixedDraw(int draw)
+        {
+            this.draw = draw;
+        }
+
+        public override int Next(int maxValue) => maxValue == 100 ? draw : base.Next(maxValue);
     }
 
     private static void DailyCheckIn()

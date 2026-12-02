@@ -1,6 +1,36 @@
 # Câu Cá Vạn Cân
 
-Prototype game câu cá 3D màn hình ngang, chơi offline và có phòng câu online thử nghiệm. Xem [đặc tả v0.5](SPEC.md) để biết phạm vi bản phát hành, dữ liệu cân bằng và tiêu chí nghiệm thu.
+Game câu cá 3D với sáu điểm câu, tiến trình lưu trên thiết bị và phòng online thử nghiệm. Bản web dùng Three.js và NestJS. [Đặc tả web v0.8](SPEC-WEB.md) mô tả màn hình, gameplay, lưu hồ sơ và API.
+
+## Chạy bản web
+
+Cài Node.js 22 và chạy từ gốc repo.
+
+```sh
+npm ci
+npm run dev
+```
+
+Mở [http://localhost:5173](http://localhost:5173). Chơi cá nhân dùng ngay. Để thử phòng sảnh/hồ online và chat, chạy `npm run dev:api` trong cửa sổ dòng lệnh thứ hai. Vite chuyển WebSocket `/api/room-live` và HTTP `/api/room` đến API web ở cổng 8780, dùng được đồng thời với máy chủ APK. Tắt các biến Redis khi thử WebSocket local để hồ dùng bộ nhớ của máy chủ.
+
+Vào **Cài đặt → Nhập hồ sơ Unity** để chọn `profile.json`, xem trước và sao chép tiến trình từ Unity. Lượt đang câu trong tệp Unity sẽ kết thúc ở bản Unity. Trình duyệt duy trì bản lưu riêng theo tên miền.
+
+`npm test` kiểm tra luật câu, nhập bản lưu, giao thức APK và API phòng web. `npm run build` tạo `web/dist` và biên dịch API NestJS. Dùng `npm run preview -w web` để kiểm tra bản tĩnh tại [http://localhost:4173](http://localhost:4173), gồm tính năng cache chơi offline sau lần tải đầu.
+
+## Triển khai web
+
+Kết nối repo ở **thư mục gốc** với một trong hai nền tảng. Cả hai xuất game ở `web/dist` và phục vụ API cùng tên miền.
+
+| Nền tảng | Cấu hình repo | Runtime |
+|---|---|---|
+| Vercel | [vercel.json](vercel.json) dựng Vite. Function `api/room.js` dùng lệnh `vercel-build` để biên dịch NestJS trước khi đóng gói. | Chọn Node.js 22 trong Project Settings. |
+| Netlify | [netlify.toml](netlify.toml) khai báo build, thư mục xuất và ánh xạ `/api/room` vào Netlify Function. | Cấu hình Node.js 22 theo repo. |
+
+Để bật phòng online, tạo Redis có REST API trên Upstash, rồi đặt `UPSTASH_REDIS_REST_URL` và `UPSTASH_REDIS_REST_TOKEN` trong biến môi trường chạy Functions. Đặt lại bản triển khai sau khi thêm cấu hình. Hai biến chỉ phục vụ backend. Nếu chưa bật Redis thì có thể phát hành bản chơi cá nhân, còn panel phòng sẽ báo trạng thái. [Vercel và Vite](https://vercel.com/docs/frameworks/frontend/vite) · [Netlify và Express](https://docs.netlify.com/build/frameworks/framework-setup-guides/express/) · [Upstash REST](https://upstash.com/docs/redis/features/restapi)
+
+Để chạy WebSocket trên hosting, chạy NestJS trên một máy chủ Node dài hạn với `npm run dev:api`, cấu hình `VAN_CAN_WEB_HOST=0.0.0.0` khi môi trường cần truy cập ngoài tiến trình và khai báo `VAN_CAN_WEB_ALLOWED_ORIGIN` với URL frontend. Đặt `VITE_VAN_CAN_REALTIME_URL=wss://<máy-chủ>/api/room-live` khi dựng frontend. Cùng máy chủ đó cần phục vụ cả `/api/room` qua HTTPS để client dùng chung phòng khi chuyển giữa WebSocket và HTTP.
+
+Để chơi chung, mỗi người vào cùng URL của bản web, chọn cùng điểm câu rồi chọn **Vào hồ cùng nhau**. Để kiểm trên một máy, dùng hai hồ sơ trình duyệt riêng. Hai máy khác nhau cần dùng địa chỉ của cùng máy chủ; `127.0.0.1` của mỗi máy trỏ về máy đó.
 
 ## Chạy trong Unity
 
@@ -40,17 +70,36 @@ APK thử nghiệm dùng ARM64 và hỗ trợ Android 6.0 trở lên.
 
 ## Quăng cần, kéo cá và điểm danh
 
-- Nhấn **Quăng cần** khi kim ở gần giữa thanh để đưa mồi xa hơn. Khoảng cách tính bằng mét và phụ thuộc vào cần đang dùng. Phạm vi gần/xa được chọn ở màn chuẩn bị.
-- Khi phao chìm, nhấn **Giật cần**. Giữ **Kéo dây** để làm cá mất sức, nhả khi dây quá căng và kéo trái/phải theo ba tín hiệu. Kéo sai hướng làm dây căng thêm. Khi thanh đỏ về 0, cá lên bờ.
+- Di chuyển dọc bờ bằng joystick hoặc WASD. Nhấn **Quăng cần** để hiện thanh lực, rồi nhấn **Ném mồi** khi kim vào vùng vàng để đưa mồi xa hơn và tăng cơ hội gặp cá to sau lượt hướng dẫn. Khoảng cách tính bằng mét và phụ thuộc vào cần đang dùng. Phạm vi gần/xa được chọn ở màn chuẩn bị.
+- Khi phao chìm, nhấn **Giật cần**. Giữ **Kéo dây** để làm cá mất sức, nhả khi dây quá căng và kéo trái/phải theo tín hiệu để làm cá mất sức nhanh hơn. Kéo sai hướng làm dây căng thêm. Khi sức cá giảm, cá tiến về bờ theo cùng tỷ lệ. Khi cả hai về 0, cá lên bờ.
 - Mỗi lượt có một lần dùng **Giật mạnh** để trừ sức cá, **Hãm cá** để giảm lực phản kháng trong 3 giây và **Xả cước** để giảm căng dây. Trên máy tính, dùng Space để giật/giữ kéo, A/D hoặc mũi tên để đổi hướng và 1/2/3 để dùng kỹ năng.
 - Bấm **Điểm danh** ở sảnh để nhận 250 xu mỗi ngày theo giờ Việt Nam. Ngày đã nhận và số dư lưu cùng hồ sơ trên máy.
 
-## Chơi chung trong hồ
+## Chơi chung trong hồ từ APK
 
-Chạy máy chủ thử nghiệm bằng Python 3 từ thư mục dự án.
+Xem [đặc tả di trú NestJS](SPEC-NESTJS.md) để biết hợp đồng phòng, thiết kế dữ liệu và kế hoạch chuyển đổi.
+
+Chạy từ thư mục `server/` với Node.js 22.
 
 ```sh
-python3 server/lake.py
+npm ci
+npm test
+npm start
 ```
 
-Trong màn câu, chọn **Hồ online**, nhập `127.0.0.1` và chọn **Vào hồ**. Để thử từ thiết bị khác trong cùng mạng, chạy `python3 server/lake.py --host 0.0.0.0` rồi nhập IP nội mạng của máy chủ. Cả hai người cần chọn cùng điểm câu và kết nối cổng TCP 8765. Mỗi điểm có một phòng tối đa 5 tay câu, vào chỗ tự động và có chat riêng. Hồ sơ, xu và kết quả câu vẫn lưu trên từng máy. Máy chủ hiện dành cho thử nghiệm localhost hoặc mạng riêng.
+NestJS mặc định lắng nghe trên `127.0.0.1`, TCP 8765, HTTP/WebSocket 8766. `GET /health` kiểm tra dịch vụ. Trong Unity trên máy chủ, chọn **Hồ online**, nhập `127.0.0.1` và chọn **Vào hồ**. Để thử từ thiết bị khác cùng mạng riêng, chạy `LAKE_HOST=0.0.0.0 npm start` rồi nhập IP nội mạng của máy chủ trong game. Cả hai người cần chọn cùng điểm câu. Mỗi hồ có tối đa 5 tay câu, đồng bộ vị trí ven bờ và có chat riêng. **Tin nhắn** ở sảnh mở phòng chat chung. Hồ sơ, xu và kết quả câu lưu trên thiết bị.
+
+Trong môi trường thử nghiệm qua TLS, reverse proxy chuyển `/lake` tới `http://127.0.0.1:8766/lake` và chuyển header WebSocket upgrade. Đặt `LAKE_DISABLE_TCP=1` khi chỉ cần WebSocket. Dùng địa chỉ `wss://<máy-chủ>/lake` trong game. Có thể đổi cổng bằng `LAKE_HTTP_PORT` hoặc `LAKE_TCP_PORT`. Phòng preview chưa có tài khoản và kiểm duyệt chat.
+
+### Máy chủ Python dự phòng
+
+Dùng bản Python khi cần đối chiếu giao thức hoặc quay lui. Khi thử WebSocket, gateway dùng tệp phụ thuộc riêng.
+
+```sh
+python3 -m pip install -r server/requirements.txt
+python3 server/lake.py
+# Chạy ở terminal thứ hai
+python3 server/websocket_gateway.py
+```
+
+Reverse proxy chuyển `/lake` tới `http://127.0.0.1:8766/lake`. Dùng `/health` để kiểm tra gateway. Trong ứng dụng, nhập `wss://<máy-chủ>/lake` ở **Hồ online** hoặc **Tin nhắn**. Có thể đặt địa chỉ mặc định lúc build bằng tệp văn bản `Assets/Fishing/Resources/LakeEndpoint.txt`. Người chơi vẫn lưu hồ sơ và tiền trên thiết bị.

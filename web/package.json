@@ -1,0 +1,16 @@
+{
+  "name": "van-can-browser",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predev": "node scripts/copy-assets.mjs",
+    "dev": "vite",
+    "prebuild": "node scripts/copy-assets.mjs",
+    "build": "tsc --noEmit && vite build && node scripts/offline.mjs",
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test",
+    "preview": "vite preview"
+  },
+  "dependencies": { "three": "^0.184.0" },
+  "devDependencies": { "@types/three": "^0.184.0", "typescript": "~5.9.3", "vite": "^7.3.0" }
+}

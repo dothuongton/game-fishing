@@ -1,0 +1,15 @@
+{
+  "name": "van-can-web",
+  "version": "0.7.0",
+  "private": true,
+  "engines": { "node": "22.x" },
+  "workspaces": ["server", "web"],
+  "scripts": {
+    "dev": "npm run dev -w web",
+    "dev:api": "npm run build -w server && node server/dist/web-room.js",
+    "build": "npm run build -w server && npm run build -w web",
+    "vercel-build": "npm run build -w server",
+    "test": "npm test -w server && npm test -w web"
+  },
+  "dependencies": { "serverless-http": "^4.0.0" }
+}

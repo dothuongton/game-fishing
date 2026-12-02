@@ -70,6 +70,7 @@ namespace VanCan
             }
             if (Action(new Rect(252, 143, 210, 55), "Bộ sưu tập", showCollection ? Accent : PanelLight))
             {
+                if (!showCollection) fishBand = 0;
                 showCollection = true;
                 ResetFishCatalogScroll();
             }
@@ -198,16 +199,14 @@ namespace VanCan
 
             var image = new Rect(card.x + 13, card.y + 13, 130, 141);
             Fill(image, known ? Color.Lerp(PanelLight, FishColor(index), 0.16f) : PanelLight, 12);
-            if (known)
-                DrawFish(image.center.x + 4, image.center.y, 1.04f, FishColor(index));
-            else
-                DrawFishSilhouette(image.center.x + 3, image.center.y, 1.05f);
+            DrawFish(image.center.x + 4, image.center.y, 1.04f, FishColor(index));
 
             float x = card.x + 157;
             if (!known)
             {
-                Text(new Rect(x, card.y + 42, 298, 42), "Chưa khám phá", cardTitle, Muted);
-                Text(new Rect(x, card.y + 85, 295, 35), "Bắt được cá để xem chi tiết", small, Muted);
+                Text(new Rect(x, card.y + 16, 307, 42), fish.Name, cardTitle);
+                Fill(new Rect(x, card.y + 67, 206, 38), PanelLight, 11);
+                Text(new Rect(x + 11, card.y + 67, 190, 38), "Chưa khám phá", small, Gold);
                 return;
             }
 
